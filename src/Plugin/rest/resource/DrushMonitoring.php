@@ -5,6 +5,7 @@ namespace Drupal\logs_monitoring\Plugin\rest\resource;
 
 use Drupal\Component\Datetime\TimeInterface;
 use Drupal\Core\Config\ConfigFactoryInterface;
+use Drupal\Core\Extension\ModuleHandlerInterface;
 use Drupal\Core\Session\AccountInterface;
 use Drupal\logs_monitoring\Heartbeat;
 use Psr\Log\LoggerInterface;
@@ -68,10 +69,11 @@ class DrushMonitoring extends StalenessResourceBase {
     LoggerInterface $logger,
     ConfigFactoryInterface $config_factory,
     TimeInterface $time,
+    ModuleHandlerInterface $module_handler,
     Heartbeat $heartbeat,
     AccountInterface $current_user,
   ) {
-    parent::__construct($configuration, $plugin_id, $plugin_definition, $serializer_formats, $logger, $config_factory, $time);
+    parent::__construct($configuration, $plugin_id, $plugin_definition, $serializer_formats, $logger, $config_factory, $time, $module_handler);
     $this->heartbeat = $heartbeat;
     $this->currentUser = $current_user;
   }
@@ -88,6 +90,7 @@ class DrushMonitoring extends StalenessResourceBase {
       $container->get('logger.factory')->get('rest'),
       $container->get('config.factory'),
       $container->get('datetime.time'),
+      $container->get('module_handler'),
       $container->get('logs_monitoring.heartbeat'),
       $container->get('current_user')
     );

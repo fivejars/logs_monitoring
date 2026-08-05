@@ -5,6 +5,7 @@ namespace Drupal\logs_monitoring\Plugin\rest\resource;
 
 use Drupal\Component\Datetime\TimeInterface;
 use Drupal\Core\Config\ConfigFactoryInterface;
+use Drupal\Core\Extension\ModuleHandlerInterface;
 use Drupal\Core\State\StateInterface;
 use Drupal\logs_monitoring\LogsMonitoringInterface;
 use Psr\Log\LoggerInterface;
@@ -23,6 +24,11 @@ use Symfony\Component\DependencyInjection\ContainerInterface;
  * \Exception in Cron::processQueue(), logs it and leaves the item queued, so
  * cron still reaches setCronLastTime() and this check still reports "ok". Point
  * a log config at the Drupal error log to cover that case.
+ *
+ * On a site running Ultimate Cron the timestamp is even weaker, because every
+ * job runs independently and per-job failures are caught by design. Enable the
+ * logs_monitoring_ultimate_cron submodule and this check also inspects each
+ * job, reporting "degraded" when cron is firing but a job is broken.
  *
  * @RestResource(
  *   id = "logs_monitoring_cron",
@@ -53,8 +59,9 @@ class CronMonitoring extends StalenessResourceBase {
     ConfigFactoryInterface $config_factory,
     TimeInterface $time,
     StateInterface $state,
+    ModuleHandlerInterface $module_handler,
   ) {
-    parent::__construct($configuration, $plugin_id, $plugin_definition, $serializer_formats, $logger, $config_factory, $time);
+    parent::__construct($configuration, $plugin_id, $plugin_definition, $serializer_formats, $logger, $config_factory, $time, $module_handler);
     $this->state = $state;
   }
 
@@ -70,7 +77,8 @@ class CronMonitoring extends StalenessResourceBase {
       $container->get('logger.factory')->get('rest'),
       $container->get('config.factory'),
       $container->get('datetime.time'),
-      $container->get('state')
+      $container->get('state'),
+      $container->get('module_handler')
     );
   }
 

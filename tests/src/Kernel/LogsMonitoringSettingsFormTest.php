@@ -131,4 +131,27 @@ class LogsMonitoringSettingsFormTest extends KernelTestBase {
     $this->assertSame(LogsMonitoringInterface::DEFAULT_MAX_AGE, $logs[0]['max_age']);
   }
 
+  /**
+   * Tests that an unrelated group's keys are left alone.
+   *
+   * The submodule saves cron.excluded_jobs from its own handler. This form must
+   * not clobber it by writing the whole group.
+   */
+  public function testDoesNotClobberOtherKeysInTheGroup(): void {
+    $this->config(LogsMonitoringInterface::CONFIG_NAME)
+      ->set('cron.excluded_jobs', ['node_cron'])
+      ->save();
+
+    $this->submit([
+      'logs' => [],
+      'cron' => ['max_age' => '120'],
+      'drush' => ['max_age' => '240'],
+    ]);
+
+    $settings = $this->config(LogsMonitoringInterface::CONFIG_NAME);
+
+    $this->assertSame(120, $settings->get('cron.max_age'));
+    $this->assertSame(['node_cron'], $settings->get('cron.excluded_jobs'));
+  }
+
 }

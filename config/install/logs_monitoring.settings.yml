@@ -1,5 +1,6 @@
 log_configs: []
 cron:
   max_age: 3600
+  excluded_jobs: []
 drush:
   max_age: 3600

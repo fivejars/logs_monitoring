@@ -31,6 +31,12 @@ logs_monitoring.settings:
         max_age:
           type: integer
           label: 'Cron max age in seconds'
+        excluded_jobs:
+          type: sequence
+          label: 'Ultimate Cron job IDs excluded from monitoring'
+          sequence:
+            type: string
+            label: 'Job ID'
     drush:
       type: mapping
       label: 'Drush monitoring'

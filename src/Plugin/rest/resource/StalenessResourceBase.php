@@ -5,6 +5,7 @@ namespace Drupal\logs_monitoring\Plugin\rest\resource;
 
 use Drupal\Component\Datetime\TimeInterface;
 use Drupal\Core\Config\ConfigFactoryInterface;
+use Drupal\Core\Extension\ModuleHandlerInterface;
 use Drupal\logs_monitoring\LogsMonitoringInterface;
 use Drupal\rest\Plugin\ResourceBase;
 use Psr\Log\LoggerInterface;
@@ -38,6 +39,20 @@ abstract class StalenessResourceBase extends ResourceBase {
   protected $time;
 
   /**
+   * The module handler.
+   *
+   * @var \Drupal\Core\Extension\ModuleHandlerInterface
+   */
+  protected $moduleHandler;
+
+  /**
+   * Problems reported by other modules, resolved once per request.
+   *
+   * @var array|null
+   */
+  protected $problems;
+
+  /**
    * {@inheritdoc}
    */
   public function __construct(
@@ -48,10 +63,12 @@ abstract class StalenessResourceBase extends ResourceBase {
     LoggerInterface $logger,
     ConfigFactoryInterface $config_factory,
     TimeInterface $time,
+    ModuleHandlerInterface $module_handler,
   ) {
     parent::__construct($configuration, $plugin_id, $plugin_definition, $serializer_formats, $logger);
     $this->configFactory = $config_factory;
     $this->time = $time;
+    $this->moduleHandler = $module_handler;
   }
 
   /**
@@ -87,6 +104,29 @@ abstract class StalenessResourceBase extends ResourceBase {
   }
 
   /**
+   * Returns reasons this check is unhealthy beyond its own staleness.
+   *
+   * A fresh timestamp only proves the thing ran recently, not that the work it
+   * was supposed to do succeeded. Anything that can tell the difference reports
+   * it through hook_logs_monitoring_problems(), and the check goes 503 with
+   * status "degraded" even when the timestamp is current.
+   *
+   * @return array
+   *   A list of problems. Empty when there is nothing beyond staleness to
+   *   report.
+   *
+   * @see hook_logs_monitoring_problems()
+   */
+  protected function getProblems(): array {
+    if ($this->problems === NULL) {
+      $this->problems = $this->moduleHandler
+        ->invokeAll('logs_monitoring_problems', [$this->getCheckName()]);
+    }
+
+    return $this->problems;
+  }
+
+  /**
    * Responds to GET requests.
    *
    * Reports how long ago the check last completed and returns 503 once that
@@ -106,14 +146,24 @@ abstract class StalenessResourceBase extends ResourceBase {
     // A missing timestamp means the check has never completed on this site, in
     // which case there is no meaningful age to report.
     $age = $last > 0 ? $this->time->getRequestTime() - $last : NULL;
-    $healthy = $age !== NULL && $age < $threshold;
+    $fresh = $age !== NULL && $age < $threshold;
+    $problems = $this->getProblems();
 
     if ($age === NULL) {
       $status = LogsMonitoringInterface::STATUS_NEVER;
     }
-    else {
-      $status = $healthy ? LogsMonitoringInterface::STATUS_OK : LogsMonitoringInterface::STATUS_STALE;
+    elseif (!$fresh) {
+      $status = LogsMonitoringInterface::STATUS_STALE;
     }
+    elseif ($problems) {
+      // It ran recently, but part of what it was supposed to do is broken.
+      $status = LogsMonitoringInterface::STATUS_DEGRADED;
+    }
+    else {
+      $status = LogsMonitoringInterface::STATUS_OK;
+    }
+
+    $healthy = $fresh && !$problems;
 
     $data = $this->alterResponseData([
       'check' => $this->getCheckName(),
@@ -122,6 +172,11 @@ abstract class StalenessResourceBase extends ResourceBase {
       'age_seconds' => $age,
       'threshold' => $threshold,
     ]);
+
+    // ModuleHandlerInterface::alter() takes its context arguments by reference,
+    // so this cannot be the return value of a method call.
+    $check = $this->getCheckName();
+    $this->moduleHandler->alter('logs_monitoring_response', $data, $check);
 
     $response = new JsonResponse($data, $healthy ? 200 : 503);
 

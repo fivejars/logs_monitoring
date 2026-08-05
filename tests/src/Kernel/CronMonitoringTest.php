@@ -136,6 +136,28 @@ class CronMonitoringTest extends KernelTestBase {
   }
 
   /**
+   * Tests that nothing job-related is reported without the submodule.
+   *
+   * The per-job inspection is additive and lives in
+   * logs_monitoring_ultimate_cron. Without it the response keeps exactly the
+   * shape an existing monitor already expects.
+   */
+  public function testNoJobKeysWithoutTheSubmodule(): void {
+    $this->assertFalse(
+      $this->container->get('module_handler')->moduleExists('logs_monitoring_ultimate_cron')
+    );
+
+    $this->setCronAge(60);
+    $response = $this->resource()->get();
+    $data = json_decode($response->getContent(), TRUE);
+
+    $this->assertSame(200, $response->getStatusCode());
+    $this->assertSame(LogsMonitoringInterface::STATUS_OK, $data['status']);
+    $this->assertArrayNotHasKey('jobs_checked', $data);
+    $this->assertArrayNotHasKey('failing_jobs', $data);
+  }
+
+  /**
    * Tests that the response forbids caching.
    *
    * A health check served from a proxy would keep reporting the last good

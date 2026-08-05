@@ -95,6 +95,70 @@ queued, so cron still reaches `setCronLastTime()` and this check still reports
 `ok`. A broken third-party sync is exactly this shape. Cover it by pointing a
 log config at the Drupal error log, where those exceptions are recorded.
 
+##### With Ultimate Cron installed
+
+A single timestamp is a poor signal on an Ultimate Cron site. Every job is
+scheduled independently and per-job failures are caught by design so one bad job
+cannot stop the others — which means a broken job leaves `system.cron_last`
+looking perfectly healthy.
+
+Enable the bundled **Logs monitoring: Ultimate Cron** submodule
+(`logs_monitoring_ultimate_cron`) and this endpoint also inspects every enabled
+job, reporting `degraded` with HTTP 503 when cron itself is firing but a job is
+not:
+
+| `reason` | What happened |
+| --- | --- |
+| `failed` | The job's last scheduled run logged an error or worse. |
+| `unfinished` | The run started and never completed — fatal, OOM, killed worker. Jobs currently holding their lock are skipped, since a running job looks identical until it finishes. |
+| `behind` | The job is more than *Cron max age* past its own next scheduled time. |
+
+The response names the offending jobs, so the alert tells you where to look:
+
+```json
+{
+  "check": "cron",
+  "status": "degraded",
+  "last_run": 1753600000,
+  "age_seconds": 120,
+  "threshold": 3600,
+  "jobs_checked": true,
+  "failing_jobs": [
+    {
+      "job": "node_cron",
+      "title": "Node cron",
+      "reason": "failed",
+      "detail": "Uncaught TypeError in node_cron()..."
+    }
+  ]
+}
+```
+
+Each job's own schedule decides whether it is late — Ultimate Cron computes that
+via its scheduler plugin, so a weekly job is not judged against a 15-minute one.
+*Cron max age* is reused as the grace period, because Ultimate Cron's own
+catch-up tolerance defaults to 0 and a job counts as behind the instant its
+scheduled time passes, before the launcher has reached it. Alerting on that would
+flap on every poll.
+
+Disabled jobs are ignored. Add job IDs to *Jobs to exclude* on the settings form
+for jobs whose failures should not page anyone.
+
+Requires Ultimate Cron `8.x-2.0-beta1` or newer, which is the release supporting
+Drupal 10.1+ and 11. Nothing is added on sites without the submodule — the extra
+keys simply do not appear in the response.
+
+The integration is a submodule rather than a runtime check inside the main
+module, so the Ultimate Cron dependency is declared rather than guessed at: the
+code cannot be reached without it, and the main module contains no reference to
+it at all. It plugs in through two hooks, documented in `logs_monitoring.api.php`
+and usable by anything else that can tell a check is unhealthy:
+
+| Hook | Purpose |
+| --- | --- |
+| `hook_logs_monitoring_problems($check)` | Report reasons a check is unhealthy beyond its own staleness. Any problem returned makes the endpoint answer 503 `degraded`. |
+| `hook_logs_monitoring_response_alter(&$data, $check)` | Add detail to the response body, so the alert names what broke. |
+
 #### Drush
 
 The REST endpoint /admin/reports/monitoring/drush reports how long ago Drush

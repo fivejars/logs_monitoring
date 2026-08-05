@@ -1,0 +1,58 @@
+<?php
+
+/**
+ * @file
+ * Status report rows for Ultimate Cron job health.
+ */
+
+/**
+ * Implements hook_requirements().
+ *
+ * See the note in logs_monitoring.install about #[LegacyRequirementsHook]: do
+ * not add that attribute without also providing an OOP replacement, because it
+ * suppresses this hook on Drupal 11.3 and later.
+ */
+function logs_monitoring_ultimate_cron_requirements($phase) {
+  if ($phase !== 'runtime') {
+    return [];
+  }
+
+  // _logs_monitoring_severity() lives in the parent's install file. The status
+  // report happens to load every module's install file before invoking this,
+  // but not every caller of hook_requirements does.
+  \Drupal::moduleHandler()->loadInclude('logs_monitoring', 'install');
+
+  $problems = \Drupal::service('logs_monitoring_ultimate_cron.inspector')->findProblems();
+
+  if (!$problems) {
+    return [
+      'logs_monitoring_cron_jobs' => [
+        'title' => t('Logs monitoring: cron jobs'),
+        'value' => t('All enabled jobs ran successfully and on schedule'),
+        'severity' => _logs_monitoring_severity('ok'),
+      ],
+    ];
+  }
+
+  $items = [];
+  foreach ($problems as $problem) {
+    $items[] = t('@title (@job) - @reason: @detail', [
+      '@title' => $problem['title'],
+      '@job' => $problem['job'],
+      '@reason' => $problem['reason'],
+      '@detail' => $problem['detail'],
+    ]);
+  }
+
+  return [
+    'logs_monitoring_cron_jobs' => [
+      'title' => t('Logs monitoring: cron jobs'),
+      'value' => t('@count job(s) need attention', ['@count' => count($problems)]),
+      'description' => [
+        '#theme' => 'item_list',
+        '#items' => $items,
+      ],
+      'severity' => _logs_monitoring_severity('error'),
+    ],
+  ];
+}

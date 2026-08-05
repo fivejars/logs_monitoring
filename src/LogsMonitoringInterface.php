@@ -51,6 +51,14 @@ interface LogsMonitoringInterface {
   const STATUS_STALE = 'stale';
 
   /**
+   * Status reported when a check ran recently but part of its work is broken.
+   *
+   * Used for an Ultimate Cron site where cron itself is firing but an
+   * individual job failed, crashed or fell behind its own schedule.
+   */
+  const STATUS_DEGRADED = 'degraded';
+
+  /**
    * Status reported when a check has never completed on this site.
    */
   const STATUS_NEVER = 'never';
