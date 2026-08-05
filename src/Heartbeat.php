@@ -11,16 +11,6 @@ use Drupal\Core\State\StateInterface;
 class Heartbeat {
 
   /**
-   * The state key holding the heartbeat payload.
-   */
-  const STATE_KEY = 'logs_monitoring.drush_last_ok';
-
-  /**
-   * Threshold in seconds used when none is configured.
-   */
-  const DEFAULT_MAX_AGE = 3600;
-
-  /**
    * The state storage.
    *
    * @var \Drupal\Core\State\StateInterface
@@ -64,7 +54,7 @@ class Heartbeat {
       'iso' => gmdate('c', $timestamp),
     ] + $meta;
 
-    $this->state->set(self::STATE_KEY, $payload);
+    $this->state->set(LogsMonitoringInterface::STATE_DRUSH_LAST, $payload);
 
     return $payload;
   }
@@ -73,7 +63,10 @@ class Heartbeat {
    * Reads the last recorded heartbeat.
    *
    * @param bool $reset
-   *   Whether to drop the static state cache first.
+   *   Whether to drop the static state cache first. Note that State has no
+   *   per-key reset, so this drops the whole static cache. Harmless in the
+   *   short CLI run that needs it - see the read-back in the Drush command -
+   *   but do not reach for it from a web request.
    *
    * @return array|null
    *   The heartbeat payload, always containing an integer "ts" key, or NULL
@@ -84,7 +77,7 @@ class Heartbeat {
       $this->state->resetCache();
     }
 
-    $value = $this->state->get(self::STATE_KEY);
+    $value = $this->state->get(LogsMonitoringInterface::STATE_DRUSH_LAST);
 
     if ($value === NULL || $value === '') {
       return NULL;
@@ -113,7 +106,7 @@ class Heartbeat {
    * reported differently from a stale one.
    */
   public function delete(): void {
-    $this->state->delete(self::STATE_KEY);
+    $this->state->delete(LogsMonitoringInterface::STATE_DRUSH_LAST);
   }
 
 }

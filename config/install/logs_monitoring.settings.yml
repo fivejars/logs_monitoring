@@ -1,3 +1,5 @@
 log_configs: []
-cron_max_age: 3600
-drush_max_age: 3600
+cron:
+  max_age: 3600
+drush:
+  max_age: 3600

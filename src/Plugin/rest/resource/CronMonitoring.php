@@ -6,19 +6,23 @@ namespace Drupal\logs_monitoring\Plugin\rest\resource;
 use Drupal\Component\Datetime\TimeInterface;
 use Drupal\Core\Config\ConfigFactoryInterface;
 use Drupal\Core\State\StateInterface;
-use Drupal\rest\Plugin\ResourceBase;
+use Drupal\logs_monitoring\LogsMonitoringInterface;
 use Psr\Log\LoggerInterface;
 use Symfony\Component\DependencyInjection\ContainerInterface;
-use Symfony\Component\HttpFoundation\JsonResponse;
 
 /**
  * Provides a resource that indicates whether cron still runs to completion.
  *
- * Drupal writes the "system.cron_last" state only after every cron handler and
- * every queue has been processed, so a cron run that dies half way through
- * (fatal error, PHP timeout, killed worker) never advances it. Comparing that
- * timestamp against a configurable threshold therefore detects both "cron was
- * never triggered" and "cron is triggered but silently fails".
+ * Core's Cron::run() calls invokeCronHandlers(), then processQueues(), and only
+ * then setCronLastTime(), so a cron run killed part way through - fatal error,
+ * PHP timeout, OOM, killed worker - never advances the timestamp. Comparing it
+ * against a threshold therefore detects both "cron was never triggered" and
+ * "cron is triggered but dies".
+ *
+ * It does not detect a queue worker that throws on every item: core catches
+ * \Exception in Cron::processQueue(), logs it and leaves the item queued, so
+ * cron still reaches setCronLastTime() and this check still reports "ok". Point
+ * a log config at the Drupal error log to cover that case.
  *
  * @RestResource(
  *   id = "logs_monitoring_cron",
@@ -28,19 +32,7 @@ use Symfony\Component\HttpFoundation\JsonResponse;
  *   }
  * )
  */
-class CronMonitoring extends ResourceBase {
-
-  /**
-   * Threshold in seconds used when none is configured.
-   */
-  const DEFAULT_CRON_MAX_AGE = 3600;
-
-  /**
-   * The config factory.
-   *
-   * @var \Drupal\Core\Config\ConfigFactoryInterface
-   */
-  protected $configFactory;
+class CronMonitoring extends StalenessResourceBase {
 
   /**
    * The state storage.
@@ -50,27 +42,20 @@ class CronMonitoring extends ResourceBase {
   protected $state;
 
   /**
-   * The time service.
-   *
-   * @var \Drupal\Component\Datetime\TimeInterface
-   */
-  protected $time;
-
-  /**
    * {@inheritdoc}
    */
-  public function __construct(array $configuration,
-                                    $plugin_id,
-                                    $plugin_definition,
-                              array $serializer_formats,
-                              LoggerInterface $logger,
-                              ConfigFactoryInterface $config_factory,
-                              StateInterface $state,
-                              TimeInterface $time) {
-    parent::__construct($configuration, $plugin_id, $plugin_definition, $serializer_formats, $logger);
-    $this->configFactory = $config_factory;
+  public function __construct(
+    array $configuration,
+    $plugin_id,
+    $plugin_definition,
+    array $serializer_formats,
+    LoggerInterface $logger,
+    ConfigFactoryInterface $config_factory,
+    TimeInterface $time,
+    StateInterface $state,
+  ) {
+    parent::__construct($configuration, $plugin_id, $plugin_definition, $serializer_formats, $logger, $config_factory, $time);
     $this->state = $state;
-    $this->time = $time;
   }
 
   /**
@@ -84,55 +69,25 @@ class CronMonitoring extends ResourceBase {
       $container->getParameter('serializer.formats'),
       $container->get('logger.factory')->get('rest'),
       $container->get('config.factory'),
-      $container->get('state'),
-      $container->get('datetime.time')
+      $container->get('datetime.time'),
+      $container->get('state')
     );
   }
 
   /**
-   * Responds to GET requests.
-   *
-   * Reports how long ago cron last completed and returns 503 once that exceeds
-   * the configured threshold, so an uptime monitor can alert on it.
-   *
-   * @return \Symfony\Component\HttpFoundation\JsonResponse
-   *   The response describing the cron health.
+   * {@inheritdoc}
    */
-  public function get(): JsonResponse {
-    $threshold = (int) $this->configFactory
-      ->get('logs_monitoring.settings')
-      ->get('cron_max_age') ?: self::DEFAULT_CRON_MAX_AGE;
+  protected function getCheckName(): string {
+    return 'cron';
+  }
 
-    $last = (int) $this->state->get('system.cron_last', 0);
+  /**
+   * {@inheritdoc}
+   */
+  protected function getLastRun(): ?int {
+    $last = (int) $this->state->get(LogsMonitoringInterface::STATE_CRON_LAST, 0);
 
-    // A missing timestamp means cron has never completed on this site, in
-    // which case there is no meaningful age to report.
-    $age = $last > 0 ? $this->time->getRequestTime() - $last : NULL;
-    $healthy = $age !== NULL && $age < $threshold;
-
-    if ($last <= 0) {
-      $status = 'never';
-    }
-    else {
-      $status = $healthy ? 'ok' : 'stale';
-    }
-
-    $response = new JsonResponse(
-      [
-        'check' => 'cron',
-        'status' => $status,
-        'last_run' => $last,
-        'age_seconds' => $age,
-        'threshold' => $threshold,
-      ],
-      $healthy ? 200 : 503
-    );
-
-    // A health check that is served from a CDN or reverse proxy is worthless,
-    // so make sure nothing in front of Drupal keeps a copy.
-    $response->headers->set('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
-
-    return $response;
+    return $last > 0 ? $last : NULL;
   }
 
 }

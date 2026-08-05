@@ -21,9 +21,17 @@ logs_monitoring.settings:
           lines_count:
             type: integer
             label: 'Count of lines to read'
-    cron_max_age:
-      type: integer
-      label: 'Cron max age in seconds'
-    drush_max_age:
-      type: integer
-      label: 'Drush heartbeat max age in seconds'
+    cron:
+      type: mapping
+      label: 'Cron monitoring'
+      mapping:
+        max_age:
+          type: integer
+          label: 'Cron max age in seconds'
+    drush:
+      type: mapping
+      label: 'Drush monitoring'
+      mapping:
+        max_age:
+          type: integer
+          label: 'Drush heartbeat max age in seconds'

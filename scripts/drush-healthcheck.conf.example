@@ -6,9 +6,9 @@
 #
 # This file is sourced by bash, so it is shell syntax, not ini.
 #
-# Setting these explicitly is strongly recommended for scheduled runs: the
-# script's auto-detection is a convenience for interactive use and can only
-# guess. A wrong guess would report a different site as healthy.
+# DRUPAL_ROOT, DRUSH_BIN and DRUSH_HC_SITES are required - the script exits 2
+# without them rather than guessing. Guessing is how a monitor ends up happily
+# reporting on a different site than the one you meant.
 
 # Composer root of the project (the directory containing vendor/).
 DRUPAL_ROOT="/var/www/example.com"
@@ -25,7 +25,10 @@ DRUSH_HC_SITES="-"
 DRUSH_HC_TIMEOUT=120
 
 # Optional external dead man's switch (Healthchecks.io, Cronitor, an
-# UptimeRobot heartbeat monitor). Curled only after a site passes every check.
-# "{site}" is replaced with the site URI, which is useful on a multisite where
-# each site has its own monitor.
+# UptimeRobot heartbeat monitor). Curled only after every site passes.
+#
+# "{site}" is replaced with the site URI. It is REQUIRED when checking more than
+# one site: a single shared URL cannot say which site it is reporting on, so a
+# healthy site would keep the switch green while another one is dead. The script
+# exits 2 rather than let that happen.
 # DRUSH_HC_PING_URL="https://hc-ping.com/your-uuid-here"

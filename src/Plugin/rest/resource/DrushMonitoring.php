@@ -7,10 +7,8 @@ use Drupal\Component\Datetime\TimeInterface;
 use Drupal\Core\Config\ConfigFactoryInterface;
 use Drupal\Core\Session\AccountInterface;
 use Drupal\logs_monitoring\Heartbeat;
-use Drupal\rest\Plugin\ResourceBase;
 use Psr\Log\LoggerInterface;
 use Symfony\Component\DependencyInjection\ContainerInterface;
-use Symfony\Component\HttpFoundation\JsonResponse;
 
 /**
  * Provides a resource that indicates whether Drush still works from the CLI.
@@ -36,14 +34,7 @@ use Symfony\Component\HttpFoundation\JsonResponse;
  *   }
  * )
  */
-class DrushMonitoring extends ResourceBase {
-
-  /**
-   * The config factory.
-   *
-   * @var \Drupal\Core\Config\ConfigFactoryInterface
-   */
-  protected $configFactory;
+class DrushMonitoring extends StalenessResourceBase {
 
   /**
    * The heartbeat storage.
@@ -53,13 +44,6 @@ class DrushMonitoring extends ResourceBase {
   protected $heartbeat;
 
   /**
-   * The time service.
-   *
-   * @var \Drupal\Component\Datetime\TimeInterface
-   */
-  protected $time;
-
-  /**
    * The current user.
    *
    * @var \Drupal\Core\Session\AccountInterface
@@ -67,21 +51,28 @@ class DrushMonitoring extends ResourceBase {
   protected $currentUser;
 
   /**
+   * The heartbeat payload, read once per request.
+   *
+   * @var array|null
+   */
+  protected $payload;
+
+  /**
    * {@inheritdoc}
    */
-  public function __construct(array $configuration,
-                                    $plugin_id,
-                                    $plugin_definition,
-                              array $serializer_formats,
-                              LoggerInterface $logger,
-                              ConfigFactoryInterface $config_factory,
-                              Heartbeat $heartbeat,
-                              TimeInterface $time,
-                              AccountInterface $current_user) {
-    parent::__construct($configuration, $plugin_id, $plugin_definition, $serializer_formats, $logger);
-    $this->configFactory = $config_factory;
+  public function __construct(
+    array $configuration,
+    $plugin_id,
+    $plugin_definition,
+    array $serializer_formats,
+    LoggerInterface $logger,
+    ConfigFactoryInterface $config_factory,
+    TimeInterface $time,
+    Heartbeat $heartbeat,
+    AccountInterface $current_user,
+  ) {
+    parent::__construct($configuration, $plugin_id, $plugin_definition, $serializer_formats, $logger, $config_factory, $time);
     $this->heartbeat = $heartbeat;
-    $this->time = $time;
     $this->currentUser = $current_user;
   }
 
@@ -96,66 +87,43 @@ class DrushMonitoring extends ResourceBase {
       $container->getParameter('serializer.formats'),
       $container->get('logger.factory')->get('rest'),
       $container->get('config.factory'),
-      $container->get('logs_monitoring.heartbeat'),
       $container->get('datetime.time'),
+      $container->get('logs_monitoring.heartbeat'),
       $container->get('current_user')
     );
   }
 
   /**
-   * Responds to GET requests.
-   *
-   * Reports how long ago Drush last completed the health check and returns 503
-   * once that exceeds the configured threshold, so an uptime monitor can alert
-   * on it.
-   *
-   * @return \Symfony\Component\HttpFoundation\JsonResponse
-   *   The response describing the Drush health.
+   * {@inheritdoc}
    */
-  public function get(): JsonResponse {
-    $threshold = (int) $this->configFactory
-      ->get('logs_monitoring.settings')
-      ->get('drush_max_age') ?: Heartbeat::DEFAULT_MAX_AGE;
+  protected function getCheckName(): string {
+    return 'drush';
+  }
 
-    $heartbeat = $this->heartbeat->read();
-    $last = $heartbeat['ts'] ?? 0;
+  /**
+   * {@inheritdoc}
+   */
+  protected function getLastRun(): ?int {
+    $this->payload = $this->heartbeat->read();
 
-    // A missing heartbeat means the check has never completed on this site, in
-    // which case there is no meaningful age to report.
-    $age = $last > 0 ? $this->time->getRequestTime() - $last : NULL;
-    $healthy = $age !== NULL && $age < $threshold;
+    return $this->payload['ts'] ?? NULL;
+  }
 
-    if ($last <= 0) {
-      $status = 'never';
-    }
-    else {
-      $status = $healthy ? 'ok' : 'stale';
-    }
-
-    $data = [
-      'check' => 'drush',
-      'status' => $status,
-      'last_run' => $last,
-      'age_seconds' => $age,
-      'threshold' => $threshold,
-    ];
-
+  /**
+   * {@inheritdoc}
+   */
+  protected function alterResponseData(array $data): array {
     // The recorded diagnostics name the CLI PHP version, the host and the
     // system user, which is exactly what is needed to debug a stale heartbeat
     // and exactly what should not be handed to anonymous traffic. Uptime
     // monitors only need the status code, so keep the detail for operators.
-    if ($heartbeat && $this->currentUser->hasPermission('administer site configuration')) {
-      unset($heartbeat['ts']);
-      $data['meta'] = $heartbeat;
+    if ($this->payload && $this->currentUser->hasPermission('administer site configuration')) {
+      $meta = $this->payload;
+      unset($meta['ts']);
+      $data['meta'] = $meta;
     }
 
-    $response = new JsonResponse($data, $healthy ? 200 : 503);
-
-    // A health check that is served from a CDN or reverse proxy is worthless,
-    // so make sure nothing in front of Drupal keeps a copy.
-    $response->headers->set('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
-
-    return $response;
+    return $data;
   }
 
 }

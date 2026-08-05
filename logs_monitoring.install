@@ -5,9 +5,8 @@
  * Contains install and update routines.
  */
 
-use Drupal\Core\Serialization\Yaml;
-use Drupal\logs_monitoring\Heartbeat;
-use Drupal\logs_monitoring\Plugin\rest\resource\CronMonitoring;
+use Drupal\Component\Serialization\Yaml;
+use Drupal\logs_monitoring\LogsMonitoringInterface;
 use Drupal\user\Entity\Role;
 use Drupal\user\RoleInterface;
 
@@ -74,28 +73,14 @@ function _logs_monitoring_install_rest_resource(string $id) {
  * Adds the cron monitoring endpoint and its staleness threshold.
  */
 function logs_monitoring_update_10001() {
-  // The "restful get logs_monitoring_cron" permission is derived from the REST
-  // resource config entity, so both the plugin definition and the entity have
-  // to exist before the permission is granted - Role::calculateDependencies()
-  // silently strips permissions it cannot resolve.
-  \Drupal::service('plugin.manager.rest')->clearCachedDefinitions();
+  _logs_monitoring_install_rest_resource('logs_monitoring_cron');
 
-  $storage = \Drupal::entityTypeManager()->getStorage('rest_resource_config');
-  if (!$storage->load('logs_monitoring_cron')) {
-    $module_path = \Drupal::service('extension.list.module')->getPath('logs_monitoring');
-    $file = DRUPAL_ROOT . '/' . $module_path . '/config/install/rest.resource.logs_monitoring_cron.yml';
-    $storage->create(Yaml::decode(file_get_contents($file)))->save();
+  $config = \Drupal::configFactory()->getEditable(LogsMonitoringInterface::CONFIG_NAME);
+  if (!$config->get('cron.max_age')) {
+    $config->set('cron.max_age', LogsMonitoringInterface::DEFAULT_MAX_AGE)->save();
   }
 
-  $config = \Drupal::configFactory()->getEditable('logs_monitoring.settings');
-  if (!$config->get('cron_max_age')) {
-    $config->set('cron_max_age', CronMonitoring::DEFAULT_CRON_MAX_AGE)->save();
-  }
-
-  _logs_monitoring_grant_permissions(['restful get logs_monitoring_cron']);
-
-  // Make sure the route of the new endpoint becomes available.
-  \Drupal::service('router.builder')->setRebuildNeeded();
+  return (string) t('Run "drush config:export" and commit the new rest.resource.logs_monitoring_cron config and the updated user role permissions, otherwise the next configuration import will delete the endpoint.');
 }
 
 /**
@@ -104,12 +89,12 @@ function logs_monitoring_update_10001() {
 function logs_monitoring_update_10002() {
   _logs_monitoring_install_rest_resource('logs_monitoring_drush');
 
-  $config = \Drupal::configFactory()->getEditable('logs_monitoring.settings');
-  if (!$config->get('drush_max_age')) {
-    $config->set('drush_max_age', Heartbeat::DEFAULT_MAX_AGE)->save();
+  $config = \Drupal::configFactory()->getEditable(LogsMonitoringInterface::CONFIG_NAME);
+  if (!$config->get('drush.max_age')) {
+    $config->set('drush.max_age', LogsMonitoringInterface::DEFAULT_MAX_AGE)->save();
   }
 
   // The endpoint stays at 503 until the heartbeat is recorded for the first
   // time, which cannot happen until the crontab entry exists.
-  return (string) t('Schedule "drush logs-monitoring:heartbeat" in the system crontab, otherwise /admin/reports/drush-monitoring will keep reporting "never". See the module README.');
+  return (string) t('Schedule "drush logs-monitoring:heartbeat" in the system crontab, otherwise /admin/reports/drush-monitoring will keep reporting "never". Then run "drush config:export" and commit the new rest.resource.logs_monitoring_drush config and the updated user role permissions, otherwise the next configuration import will delete the endpoint. See the module README.');
 }

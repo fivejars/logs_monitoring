@@ -56,7 +56,7 @@ class LogsMonitoringCommands extends DrushCommands {
   #[CLI\Usage(name: 'drush logs-monitoring:heartbeat', description: 'Run every check and record the heartbeat.')]
   #[CLI\Usage(name: 'drush --uri=example.com logs-monitoring:heartbeat -q', description: 'Record the heartbeat for one site of a multisite, quietly.')]
   #[CLI\Usage(name: 'drush logs-monitoring:heartbeat --no-state', description: 'Check without touching state, e.g. from a read-only replica.')]
-  #[CLI\Usage(name: 'drush state:get logs_monitoring.drush_last_ok --format=yaml', description: 'Inspect the last recorded heartbeat.')]
+  #[CLI\Usage(name: 'drush state:get logs_monitoring.drush_last --format=yaml', description: 'Inspect the last recorded heartbeat.')]
   public function heartbeat(array $options = ['no-state' => FALSE, 'no-entity' => FALSE]): void {
     $started = microtime(TRUE);
 
@@ -105,7 +105,7 @@ class LogsMonitoringCommands extends DrushCommands {
         'php_sapi' => PHP_SAPI,
         'drush_version' => Drush::getVersion(),
         'hostname' => php_uname('n'),
-        'os_user' => get_current_user(),
+        'os_user' => $this->osUser(),
       ]);
     }
     catch (\Throwable $e) {
@@ -124,6 +124,27 @@ class LogsMonitoringCommands extends DrushCommands {
       '@iso' => $payload['iso'],
       '@ms' => $duration,
     ]));
+  }
+
+  /**
+   * Returns the system user this process is running as.
+   *
+   * Not get_current_user(): that returns the owner of the PHP script file, so
+   * it cannot answer the question this diagnostic exists for - whether the
+   * scheduled run is executing as root and leaving root-owned files behind.
+   *
+   * @return string
+   *   The effective user name, or its numeric uid if it cannot be resolved.
+   */
+  protected function osUser(): string {
+    if (!function_exists('posix_geteuid')) {
+      return get_current_user();
+    }
+
+    $uid = posix_geteuid();
+    $info = function_exists('posix_getpwuid') ? posix_getpwuid($uid) : FALSE;
+
+    return $info['name'] ?? (string) $uid;
   }
 
 }

@@ -11,6 +11,12 @@
 # updates, /admin/reports/drush-monitoring starts answering 503 and your uptime
 # monitor alerts. Nothing needs to push a failure anywhere.
 #
+# This wrapper is optional. A single-site install can call Drush from the
+# crontab directly:
+#
+#   */15 * * * * flock -n /run/lock/lm-hb.lock timeout 120 \
+#     /var/www/example.com/vendor/bin/drush logs-monitoring:heartbeat -q
+#
 # Exit codes:
 #   0  all checks passed
 #   1  a check failed (see stderr)
@@ -21,15 +27,16 @@
 #   drush-healthcheck.sh [options]
 #
 # Options:
-#   -r, --root PATH        Drupal project root (composer root). Default: auto-detect.
-#   -d, --drush PATH       Drush binary. Default: auto-detect.
-#   -s, --sites LIST       Comma/space separated site URIs. Default: "-".
+#   -r, --root PATH        Drupal project root (composer root). Required.
+#   -d, --drush PATH       Drush binary. Required.
+#   -s, --sites LIST       Comma/space separated site URIs. Required.
 #                          "-" means a single-site run with no --uri.
-#   -p, --ping-url URL     Dead-man's-switch URL, curled only on success.
-#                          "{site}" in the URL is replaced by the site URI.
+#   -p, --ping-url URL     Dead-man's-switch URL, curled only when every site
+#                          passed. "{site}" is replaced by the site URI, and is
+#                          mandatory when checking more than one site.
 #   -t, --timeout SECONDS  Per-command timeout. Default: 120
 #   -c, --config FILE      Config file to source. Default: auto-detect.
-#       --no-state         Run the checks without recording the heartbeat.
+#       --no-state         Run the checks but do not record the heartbeat.
 #   -q, --quiet            Only output on failure.
 #   -h, --help             Show this help.
 #
@@ -42,9 +49,22 @@
 #   ~/.drush-healthcheck.conf
 #   /etc/drush-healthcheck.conf
 #
-# Setting DRUPAL_ROOT, DRUSH_BIN and DRUSH_HC_SITES explicitly is strongly
-# recommended for anything scheduled. Auto-detection exists so the script can
-# be run by hand in an unfamiliar checkout; it can only guess.
+# DRUPAL_ROOT, DRUSH_BIN and DRUSH_HC_SITES have no defaults on purpose. This
+# script used to guess them by probing for a docroot and a vendor directory,
+# which is a coin flip on any host with more than one checkout - and guessing
+# wrong means reporting a different site as healthy. Set them explicitly.
+
+# This is a bash script, and "sh drush-healthcheck.sh" bypasses the shebang -
+# leaving dash to report "Bad substitution" and "[[: not found" rather than
+# anything about the site's health. Re-exec under bash instead of half-running.
+# Kept POSIX so dash can read this far.
+if [ -z "${BASH_VERSION:-}" ]; then
+  if command -v bash >/dev/null 2>&1; then
+    exec bash "$0" "$@"
+  fi
+  echo "drush-healthcheck.sh requires bash, which was not found." >&2
+  exit 2
+fi
 
 set -uo pipefail
 
@@ -53,10 +73,6 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 readonly SCRIPT_DIR
 
 readonly HEARTBEAT_COMMAND="logs-monitoring:heartbeat"
-
-# ---------------------------------------------------------------------------
-# Defaults
-# ---------------------------------------------------------------------------
 
 DRUPAL_ROOT="${DRUPAL_ROOT:-}"
 DRUSH_BIN="${DRUSH_BIN:-}"
@@ -67,9 +83,6 @@ CONFIG_FILE=""
 DO_STATE=1
 QUIET=0
 
-# Docroot directory names, in probe order.
-readonly DOCROOT_CANDIDATES=(web docroot html public_html www .)
-
 # ---------------------------------------------------------------------------
 # Output helpers
 # ---------------------------------------------------------------------------
@@ -79,8 +92,11 @@ warn() { printf '%s [WARN] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >&2; }
 err()  { printf '%s [FAIL] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >&2; }
 die()  { err "$1"; exit "${2:-1}"; }
 
+# Prints the leading comment block, so --help cannot drift out of sync with it.
 usage() {
-  sed -n '3,48p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  awk 'NR == 1 { next }
+       /^#/ { sub(/^# ?/, ""); print; next }
+       { exit }' "${BASH_SOURCE[0]}"
   exit "${1:-0}"
 }
 
@@ -125,111 +141,54 @@ if [[ -n "${CONFIG_FILE}" ]]; then
   log "Config: ${CONFIG_FILE}"
 fi
 
+# ---------------------------------------------------------------------------
+# Validate configuration
+# ---------------------------------------------------------------------------
+
 [[ "${TIMEOUT}" =~ ^[0-9]+$ ]] || die "Timeout must be an integer: ${TIMEOUT}" 2
 
-# ---------------------------------------------------------------------------
-# Resolve the Drupal root and docroot
-# ---------------------------------------------------------------------------
-
-# Prints the docroot inside $1, or fails if there is none.
-resolve_docroot() {
-  local dir="$1" sub
-  for sub in "${DOCROOT_CANDIDATES[@]}"; do
-    if [[ -f "${dir}/${sub}/core/lib/Drupal.php" ]]; then
-      if [[ "${sub}" == "." ]]; then printf '%s' "${dir}"; else printf '%s/%s' "${dir}" "${sub}"; fi
-      return 0
-    fi
-  done
-  return 1
-}
-
-# Walks up from the CWD and the script location looking for a project root.
-# A composer root (composer.json or vendor/ next to the docroot) wins over a
-# bare docroot, so running from inside web/ still resolves to the project root.
-detect_root() {
-  local dir start fallback=""
-  for start in "${PWD}" "${SCRIPT_DIR}"; do
-    dir="${start}"
-    while [[ "${dir}" != "/" && -n "${dir}" ]]; do
-      if resolve_docroot "${dir}" >/dev/null; then
-        if [[ -f "${dir}/composer.json" || -d "${dir}/vendor" ]]; then
-          printf '%s' "${dir}"; return 0
-        fi
-        [[ -z "${fallback}" ]] && fallback="${dir}"
-      fi
-      dir="$(dirname -- "${dir}")"
-    done
-  done
-  [[ -n "${fallback}" ]] && { printf '%s' "${fallback}"; return 0; }
-  return 1
-}
-
-if [[ -z "${DRUPAL_ROOT}" ]]; then
-  DRUPAL_ROOT="$(detect_root)" || die "Could not auto-detect the Drupal root. Pass --root." 2
-fi
+[[ -n "${DRUPAL_ROOT}" ]] || die "DRUPAL_ROOT is not set. Pass --root or set it in a config file." 2
+[[ -n "${DRUSH_BIN}" ]]   || die "DRUSH_BIN is not set. Pass --drush or set it in a config file." 2
+[[ -n "${SITES_RAW}" ]]   || die "DRUSH_HC_SITES is not set. Pass --sites, or \"-\" for a single-site install." 2
 
 [[ -d "${DRUPAL_ROOT}" ]] || die "Drupal root is not a directory: ${DRUPAL_ROOT}" 2
 DRUPAL_ROOT="$(cd -- "${DRUPAL_ROOT}" && pwd -P)"
 
-DOCROOT="$(resolve_docroot "${DRUPAL_ROOT}")" \
-  || die "No Drupal docroot found under: ${DRUPAL_ROOT}" 2
-
-# ---------------------------------------------------------------------------
-# Resolve the Drush binary
-# ---------------------------------------------------------------------------
-
-detect_drush() {
-  local candidates=(
-    "${DRUPAL_ROOT}/vendor/bin/drush"
-    "${DRUPAL_ROOT}/bin/drush"
-    "${DOCROOT}/../vendor/bin/drush"
-  )
-  local c dir
-  for c in "${candidates[@]}"; do
-    if [[ -x "${c}" ]]; then
-      dir="$(cd -- "$(dirname -- "${c}")" && pwd -P)"
-      printf '%s/%s' "${dir}" "$(basename -- "${c}")"
-      return 0
-    fi
-  done
-  # Fall back to whatever is on PATH. Note that cron's PATH is minimal, which
-  # is one of the failures this check is meant to catch in the first place.
-  if command -v drush >/dev/null 2>&1; then
-    command -v drush; return 0
-  fi
-  return 1
-}
-
-if [[ -z "${DRUSH_BIN}" ]]; then
-  DRUSH_BIN="$(detect_drush)" || die "Could not find a Drush binary. Pass --drush." 2
-fi
-
 [[ -x "${DRUSH_BIN}" ]] || die "Drush binary is not executable: ${DRUSH_BIN}" 2
 
-# ---------------------------------------------------------------------------
-# Resolve the site list
-# ---------------------------------------------------------------------------
+# Make it absolute while the original working directory still applies. We cd into
+# DRUPAL_ROOT below, and a relative --drush would then resolve against that
+# instead - passing the -x check here and failing to execute later, with the
+# error coming from timeout rather than from anything mentioning the path.
+DRUSH_BIN="$(cd -- "$(dirname -- "${DRUSH_BIN}")" && pwd -P)/$(basename -- "${DRUSH_BIN}")"
+[[ -x "${DRUSH_BIN}" ]] || die "Drush binary is not executable: ${DRUSH_BIN}" 2
 
-# Site URIs are deliberately not auto-detected. Directory names under sites/
-# are not reliable URIs once sites.php aliases are involved, and guessing wrong
-# would silently check the wrong site. Single-site installs need no --uri, so
-# "-" is the right default.
+# Accept comma and/or whitespace separated values.
 declare -a SITES=()
-if [[ -n "${SITES_RAW}" ]]; then
-  # Accept comma and/or whitespace separated values.
-  IFS=', ' read -r -a SITES <<< "${SITES_RAW}"
-else
-  SITES=("-")
-fi
-
+IFS=', ' read -r -a SITES <<< "${SITES_RAW}"
 [[ ${#SITES[@]} -gt 0 ]] || die "No sites resolved. Pass --sites." 2
+
+# One ping URL shared by several sites cannot say which site it is reporting on,
+# so a healthy site would keep the switch green while another is dead.
+if [[ -n "${PING_URL}" && ${#SITES[@]} -gt 1 && "${PING_URL}" != *'{site}'* ]]; then
+  die "A multisite ping URL must contain {site}, otherwise one healthy site masks a broken one." 2
+fi
 
 # ---------------------------------------------------------------------------
 # Locking (avoid overlapping cron runs)
 # ---------------------------------------------------------------------------
 
+# Not /tmp: the name is derived from the root path, so it is predictable, and in
+# a world-writable directory another local user could hold the lock forever or
+# symlink it somewhere destructive. Prefer a runtime dir owned by this user.
+LOCK_DIR="${XDG_RUNTIME_DIR:-}"
+if [[ -z "${LOCK_DIR}" || ! -d "${LOCK_DIR}" ]]; then
+  LOCK_DIR="${DRUPAL_ROOT}/.drush-healthcheck"
+fi
+mkdir -p -m 0700 "${LOCK_DIR}" 2>/dev/null || die "Cannot create lock directory: ${LOCK_DIR}" 2
+
 LOCK_ID="$(printf '%s' "${DRUPAL_ROOT}" | cksum | cut -d' ' -f1)"
-LOCK_PATH="${TMPDIR:-/tmp}/${SCRIPT_NAME}.${LOCK_ID}.lock"
+LOCK_PATH="${LOCK_DIR}/${SCRIPT_NAME}.${LOCK_ID}.lock"
 
 if command -v flock >/dev/null 2>&1; then
   exec 9>"${LOCK_PATH}" || die "Cannot open lock file: ${LOCK_PATH}" 2
@@ -286,7 +245,6 @@ do_ping() {
 cd -- "${DRUPAL_ROOT}" || die "Cannot cd into ${DRUPAL_ROOT}" 2
 
 log "Root:    ${DRUPAL_ROOT}"
-log "Docroot: ${DOCROOT}"
 log "Drush:   ${DRUSH_BIN}"
 log "Sites:   ${SITES[*]}"
 
@@ -295,7 +253,9 @@ log "Sites:   ${SITES[*]}"
 # incompatible Drush/Symfony pair - none of which would produce a useful error
 # message from a bootstrapping command.
 if ! version_out="$(run "${DRUSH_BIN}" version --format=string 2>&1)"; then
-  die "Drush binary failed to execute:
+  die "Drush binary failed to execute.
+  binary: ${DRUSH_BIN}
+  run in: ${DRUPAL_ROOT}
 ${version_out}"
 fi
 log "Drush version: ${version_out}"
@@ -305,6 +265,7 @@ declare -a HEARTBEAT_ARGS=("${HEARTBEAT_COMMAND}")
 
 FAILED=0
 declare -a FAILED_SITES=()
+declare -a PASSED_SITES=()
 
 for site in "${SITES[@]}"; do
   label="${site}"
@@ -320,13 +281,22 @@ ${out}"
   fi
 
   log "${label}: OK${out:+ - ${out}}"
-  do_ping "${site}"
+  PASSED_SITES+=("${site}")
 done
 
+# Ping only once the whole run is known to be clean. Pinging inside the loop
+# would report healthy for a site that passed while a later site was failing,
+# which is exactly the blind spot an external dead man's switch exists to
+# remove.
 if [[ "${FAILED}" -ne 0 ]]; then
   err "Healthcheck FAILED for: ${FAILED_SITES[*]}"
+  [[ -n "${PING_URL}" ]] && log "Skipping ping: not every site passed."
   exit 1
 fi
+
+for site in "${PASSED_SITES[@]}"; do
+  do_ping "${site}"
+done
 
 log "All sites healthy (${#SITES[@]})"
 exit 0

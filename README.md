@@ -8,24 +8,32 @@ additionally needs Drush 12.5 or newer, which is what discovers commands from
 `src/Drush/Commands`.
 
 ## Configuration
-In the form /admin/config/development/logs-monitoring-settings should be set:
+In the form /admin/config/development/logs-monitoring-settings, reachable from
+the *Settings* tab of /admin/reports/monitoring, should be set:
 1) paths to logs
 2) a count of rows in the end where a search will be performed
 3) a list of the words that indicate errors
-4) the cron max age, in seconds
-5) the Drush heartbeat max age, in seconds.
+4) a max age per log, in seconds
+5) the cron max age, in seconds
+6) the Drush heartbeat max age, in seconds.
+
+All three checks also appear on /admin/reports/status, so the same state is
+visible to anyone already looking at the status report.
+
+> **After running database updates, export configuration.** The update hooks
+> create the `rest.resource.logs_monitoring_cron` and
+> `rest.resource.logs_monitoring_drush` config entities and grant the matching
+> role permissions. On a site that keeps configuration in version control, the
+> next `drush config:import` deletes anything not present in the sync directory
+> — which silently removes the endpoints and leaves your monitor alerting with
+> no visible cause. Run `drush config:export` and commit the two
+> `rest.resource.*` files together with `user.role.anonymous` and
+> `user.role.authenticated`.
 
 ### Usage
 
-#### Logs
-The module provide REST endpoint /admin/reports/logs-monitoring where a list
-of logs with their statuses will be provided. It can be used by Uptimerobot to detect errors.
-Returns HTTP status codes:
-- 200 - no errors found
-- 500 - some errors found
-
 #### Cron
-The REST endpoint /admin/reports/cron-monitoring reports how long ago cron last
+The REST endpoint /admin/reports/monitoring/cron reports how long ago cron last
 completed. Point a second Uptimerobot monitor at it.
 Returns HTTP status codes:
 - 200 - cron completed within the configured max age
@@ -46,14 +54,21 @@ Example response:
 `status` is one of `ok`, `stale` or `never`. When it is `never` there is no
 `system.cron_last` timestamp yet and `age_seconds` is `null`.
 
-Drupal writes `system.cron_last` only after all cron handlers and all queues
-have finished, so a cron run that dies half way through (fatal error, PHP
-timeout, killed worker) does not advance it. The endpoint therefore detects a
-silently failing cron, not just a cron that was never triggered.
+Core's `Cron::run()` calls `invokeCronHandlers()`, then `processQueues()`, and
+only then `setCronLastTime()`, so a cron run that dies part way through — fatal
+error, PHP timeout, OOM, killed worker — never advances the timestamp. The
+endpoint therefore detects a cron that fails as well as one that was never
+triggered.
+
+**What it does not detect:** a queue worker that throws on every item. Core
+catches `\Exception` in `Cron::processQueue()`, logs it and leaves the item
+queued, so cron still reaches `setCronLastTime()` and this check still reports
+`ok`. A broken third-party sync is exactly this shape. Cover it by pointing a
+log config at the Drupal error log, where those exceptions are recorded.
 
 #### Drush
 
-The REST endpoint /admin/reports/drush-monitoring reports how long ago Drush
+The REST endpoint /admin/reports/monitoring/drush reports how long ago Drush
 last completed a health check from the CLI. Point a third Uptimerobot monitor
 at it.
 
@@ -77,10 +92,10 @@ Example response:
 `status` is one of `ok`, `stale` or `never`. When it is `never` no heartbeat has
 been recorded yet and `age_seconds` is `null`. Users with the *administer site
 configuration* permission also get a `meta` object holding the CLI PHP version
-and SAPI, the Drush version, the hostname, the system user and how long the
-check took - the values needed to work out why a heartbeat went stale. It is
-withheld from everyone else so an anonymous uptime monitor is not handed the
-host's internals.
+and SAPI, the Drush version, the hostname, the system user and how long the check
+took - the values needed to work out why a heartbeat went stale. It is withheld
+from everyone else so an anonymous uptime monitor is not handed the host's
+internals.
 
 ##### How it works
 
@@ -109,9 +124,6 @@ also make the cron endpoint go stale, so expect both monitors to fire together.
 
 ##### Setup
 
-Requires Drush 12 or newer, which is what discovers commands from
-`src/Drush/Commands`.
-
 1. Verify the command runs at all:
 
    ```bash
@@ -121,39 +133,57 @@ Requires Drush 12 or newer, which is what discovers commands from
 
    On a multisite, add `--uri=example.com`.
 
-2. Copy and edit the wrapper's config file:
-
-   ```bash
-   cp scripts/drush-healthcheck.conf.example /etc/drush-healthcheck.conf
-   $EDITOR /etc/drush-healthcheck.conf
-   ```
-
-   Set `DRUPAL_ROOT`, `DRUSH_BIN` and `DRUSH_HC_SITES` explicitly. The script
-   can auto-detect them, but for anything scheduled you want the paths pinned:
-   a wrong guess would report a different site as healthy.
-
-3. Schedule it as the user that owns the codebase - not root, or it will leave
-   root-owned files in the Drupal file system and caches:
+2. Schedule it as the user that owns the codebase - not root, or it will leave
+   root-owned files in the Drupal file system and caches. For a single site the
+   crontab line needs nothing but Drush:
 
    ```cron
-   */15 * * * * /var/www/example.com/web/modules/contrib/logs_monitoring/scripts/drush-healthcheck.sh -q
+   */15 * * * * flock -n /run/lock/lm-hb.lock timeout 120 /var/www/example.com/vendor/bin/drush logs-monitoring:heartbeat -q
    ```
 
-   `-q` keeps cron silent on success and still mails you the stderr of a
-   failure.
+   `flock` stops overlapping runs piling up and `timeout` stops a hung database
+   wedging cron. For a multisite, or if you want one entry that loops over
+   several sites, use the bundled wrapper instead - see below.
 
-4. Set the *Drush heartbeat max age* on the settings form comfortably above the
+3. Set the *Drush heartbeat max age* on the settings form comfortably above the
    crontab interval, so one missed run does not raise an alert. With the
    15-minute schedule above, 3600 seconds tolerates three consecutive failures
    before alerting.
 
-5. Add the Uptimerobot monitor for /admin/reports/drush-monitoring.
+4. Add the Uptimerobot monitor for /admin/reports/monitoring/drush.
 
-The wrapper is optional - the crontab line can call the Drush command directly.
-What the wrapper adds is a lock so overlapping runs cannot pile up, a timeout so
-a hung database cannot wedge cron, a loop over the sites of a multisite, a
-`drush version` pre-flight that produces a readable error when the binary itself
-is broken, and an optional outbound ping.
+Until the first heartbeat is recorded the endpoint answers 503 `never`, and
+/admin/reports/status says so - including a note when Drush 12.5 or newer is not
+present in the codebase at all, which is the one case where the crontab entry
+exits successfully while recording nothing.
+
+##### The wrapper script
+
+`scripts/drush-healthcheck.sh` adds a lock, a timeout, a loop over the sites of
+a multisite, a `drush version` pre-flight that produces a readable error when
+the binary itself is broken, and an optional outbound ping. It is optional; the
+crontab line above covers a single site without it.
+
+```bash
+cp scripts/drush-healthcheck.conf.example /etc/drush-healthcheck.conf
+$EDITOR /etc/drush-healthcheck.conf
+```
+
+`DRUPAL_ROOT`, `DRUSH_BIN` and `DRUSH_HC_SITES` are required. The script exits 2
+without them rather than probing for a docroot: a wrong guess would report a
+different site as healthy, which is worse than not running at all.
+
+It needs bash. Starting it as `sh drush-healthcheck.sh` bypasses the shebang, so
+it re-execs itself under bash rather than letting dash report `Bad substitution`
+where a health verdict should be. Relative paths for `--root` and `--drush` are
+fine — the binary is resolved against your current directory before the script
+changes into the Drupal root.
+
+```cron
+*/15 * * * * /var/www/example.com/web/modules/contrib/logs_monitoring/scripts/drush-healthcheck.sh -q
+```
+
+`-q` keeps cron silent on success and still mails you the stderr of a failure.
 
 Run `scripts/drush-healthcheck.sh --help` for all options. Exit codes: 0
 healthy, 1 a check failed, 2 bad usage or configuration, 3 another instance is
@@ -161,24 +191,29 @@ running.
 
 ##### Optional: external dead man's switch
 
-Setting `DRUSH_HC_PING_URL` makes the script curl a URL after a site passes
-every check, for use with Healthchecks.io, Cronitor or an Uptimerobot heartbeat
+Setting `DRUSH_HC_PING_URL` makes the script curl a URL once every site has
+passed, for use with Healthchecks.io, Cronitor or an Uptimerobot heartbeat
 monitor. That takes Drupal out of the alert path entirely, so a broken web stack
 cannot mask a Drush failure. It needs outbound network access from the server
 and keeps the monitoring configuration outside the repository, so treat it as a
 complement to the endpoint rather than a replacement.
 
+On a multisite the URL must contain `{site}`, which is replaced with the site
+URI. A single shared URL cannot say which site it is reporting on, so a healthy
+site would keep the switch green while another one is dead; the script exits 2
+rather than let that happen.
+
 ##### Inspecting and testing
 
 ```bash
 # What was last recorded.
-drush state:get logs_monitoring.drush_last_ok --format=yaml
+drush state:get logs_monitoring.drush_last --format=yaml
 
 # Simulate a dead Drush: delete the heartbeat, endpoint answers 503 "never".
-drush state:delete logs_monitoring.drush_last_ok
+drush state:delete logs_monitoring.drush_last
 
 # Simulate a stale heartbeat: backdate it beyond the threshold.
-drush state:set logs_monitoring.drush_last_ok 1 --input-format=integer
+drush state:set logs_monitoring.drush_last 1 --input-format=integer
 
 # Run the checks without touching state, e.g. against a read-only replica.
 drush logs-monitoring:heartbeat --no-state

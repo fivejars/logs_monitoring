@@ -4,13 +4,24 @@ namespace Drupal\logs_monitoring\Form;
 
 use Drupal\Core\Form\ConfigFormBase;
 use Drupal\Core\Form\FormStateInterface;
-use Drupal\logs_monitoring\Heartbeat;
-use Drupal\logs_monitoring\Plugin\rest\resource\CronMonitoring;
+use Drupal\logs_monitoring\LogsMonitoringInterface;
 
 /**
  * Settings Form for logs monitoring.
  */
 class LogsMonitoringSettingsForm extends ConfigFormBase {
+
+  /**
+   * The AJAX wrapper the log configs are re-rendered into.
+   */
+  const WRAPPER_ID = 'logs-monitoring-logs-wrapper';
+
+  /**
+   * Value keys that are allowed to be empty when saving a log config.
+   *
+   * "actions" is the per-row remove button, not a value.
+   */
+  const OPTIONAL_LOG_KEYS = ['exclude_words', 'actions'];
 
   /**
    * {@inheritdoc}
@@ -24,7 +35,7 @@ class LogsMonitoringSettingsForm extends ConfigFormBase {
    */
   protected function getEditableConfigNames() {
     return [
-      'logs_monitoring.settings',
+      LogsMonitoringInterface::CONFIG_NAME,
     ];
   }
 
@@ -32,8 +43,8 @@ class LogsMonitoringSettingsForm extends ConfigFormBase {
    * {@inheritdoc}
    */
   public function buildForm(array $form, FormStateInterface $form_state) {
-    $settings = $this->config('logs_monitoring.settings');
-    $config = $settings->get('log_configs');
+    $settings = $this->config(LogsMonitoringInterface::CONFIG_NAME);
+    $config = $settings->get('log_configs') ?? [];
 
     // Get the number of log configs from configuration (on form load).
     // Otherwise, from in the form state(ajax request).
@@ -55,10 +66,11 @@ class LogsMonitoringSettingsForm extends ConfigFormBase {
     }
 
     $form['#tree'] = TRUE;
-    $form['config_fieldset'] = [
-      '#type' => 'fieldset',
-      '#title' => $this->t('Logs monitoring configs'),
-      '#prefix' => '<div id="configs-fieldset-wrapper">',
+    $form['logs'] = [
+      '#type' => 'details',
+      '#open' => TRUE,
+      '#title' => $this->t('Log configurations'),
+      '#prefix' => '<div id="' . self::WRAPPER_ID . '">',
       '#suffix' => '</div>',
     ];
 
@@ -68,7 +80,7 @@ class LogsMonitoringSettingsForm extends ConfigFormBase {
         continue;
       }
 
-      $form['config_fieldset'][$i] = [
+      $form['logs'][$i] = [
         '#type' => 'fieldset',
         '#title' => $this->t('Log config') . ' ' . ($i + 1),
         'path_to_logs' => [
@@ -105,34 +117,36 @@ class LogsMonitoringSettingsForm extends ConfigFormBase {
           '#submit' => ['::removeCallback'],
           '#ajax' => [
             'callback' => '::addmoreCallback',
-            'wrapper' => 'configs-fieldset-wrapper',
+            'wrapper' => self::WRAPPER_ID,
           ],
         ],
       ];
     }
 
-    $form['cron_fieldset'] = [
-      '#type' => 'fieldset',
+    $form['cron'] = [
+      '#type' => 'details',
+      '#open' => TRUE,
       '#title' => $this->t('Cron monitoring'),
-      'cron_max_age' => [
+      'max_age' => [
         '#type' => 'number',
         '#title' => $this->t('Cron max age (seconds)'),
         '#description' => $this->t('The cron monitoring endpoint reports an error when cron has not completed within this many seconds. 3600 = 1 hour, 86400 = 1 day.'),
-        '#default_value' => $settings->get('cron_max_age') ?: CronMonitoring::DEFAULT_CRON_MAX_AGE,
+        '#default_value' => $settings->get('cron.max_age') ?: LogsMonitoringInterface::DEFAULT_MAX_AGE,
         '#min' => 1,
         '#required' => TRUE,
       ],
     ];
 
-    $form['drush_fieldset'] = [
-      '#type' => 'fieldset',
+    $form['drush'] = [
+      '#type' => 'details',
+      '#open' => TRUE,
       '#title' => $this->t('Drush monitoring'),
       '#description' => $this->t('The heartbeat is recorded by the <code>logs-monitoring:heartbeat</code> Drush command, which has to be scheduled in the system crontab. See the module README for the crontab line.'),
-      'drush_max_age' => [
+      'max_age' => [
         '#type' => 'number',
         '#title' => $this->t('Drush heartbeat max age (seconds)'),
         '#description' => $this->t('The Drush monitoring endpoint reports an error when the heartbeat has not been recorded within this many seconds. Keep it comfortably above the interval the command is scheduled at, so a single missed run does not raise an alert. 3600 = 1 hour, 86400 = 1 day.'),
-        '#default_value' => $settings->get('drush_max_age') ?: Heartbeat::DEFAULT_MAX_AGE,
+        '#default_value' => $settings->get('drush.max_age') ?: LogsMonitoringInterface::DEFAULT_MAX_AGE,
         '#min' => 1,
         '#required' => TRUE,
       ],
@@ -144,7 +158,7 @@ class LogsMonitoringSettingsForm extends ConfigFormBase {
       '#submit' => ['::addOne'],
       '#ajax' => [
         'callback' => '::addmoreCallback',
-        'wrapper' => 'configs-fieldset-wrapper',
+        'wrapper' => self::WRAPPER_ID,
       ],
     ];
 
@@ -157,7 +171,7 @@ class LogsMonitoringSettingsForm extends ConfigFormBase {
    * Selects and returns the config's fieldset.
    */
   public function addmoreCallback(array &$form, FormStateInterface $form_state) {
-    return $form['config_fieldset'];
+    return $form['logs'];
   }
 
   /**
@@ -177,7 +191,7 @@ class LogsMonitoringSettingsForm extends ConfigFormBase {
     $indexToRemove = $trigger['#name'];
 
     // Remove the fieldset from $form.
-    unset($form['config_fieldset'][$indexToRemove]);
+    unset($form['logs'][$indexToRemove]);
 
     // Keep track of removed fields, so we can add new fields at the bottom.
     $removed_fields = $form_state->get('removed_fields');
@@ -194,10 +208,13 @@ class LogsMonitoringSettingsForm extends ConfigFormBase {
   public function validateForm(array &$form, FormStateInterface $form_state) {
     $trigger = $form_state->getTriggeringElement();
     if (isset($trigger['#button_type']) && $trigger['#button_type'] === 'primary') {
-      foreach ($form_state->getValue('config_fieldset') as $key => $config) {
+      foreach ($form_state->getValue('logs') ?? [] as $key => $config) {
         foreach ($config as $config_key => $config_value) {
-          if ($config_key !== 'exclude_words' && empty($config_value)) {
-            $form_state->setError($form['config_fieldset'][$key][$config_key], $this->t("Config value can't be empty"));
+          if (in_array($config_key, self::OPTIONAL_LOG_KEYS, TRUE)) {
+            continue;
+          }
+          if (empty($config_value)) {
+            $form_state->setError($form['logs'][$key][$config_key], $this->t("Config value can't be empty"));
           }
         }
       }
@@ -208,17 +225,21 @@ class LogsMonitoringSettingsForm extends ConfigFormBase {
    * {@inheritdoc}
    */
   public function submitForm(array &$form, FormStateInterface $form_state) {
-    $config = $this->config('logs_monitoring.settings');
+    $config = $this->config(LogsMonitoringInterface::CONFIG_NAME);
 
-    $log_configs = $form_state->getValue('config_fieldset');
+    $log_configs = $form_state->getValue('logs') ?? [];
     foreach ($log_configs as &$log_config) {
       unset($log_config['actions']);
+      // Number elements submit strings; the config schema declares integers.
+      $log_config['lines_count'] = (int) ($log_config['lines_count'] ?? 0);
     }
 
+    // Only the keys this form owns. A submodule can add fields to the same
+    // groups and save them from its own handler without the two colliding.
     $config
       ->set('log_configs', $log_configs)
-      ->set('cron_max_age', (int) $form_state->getValue(['cron_fieldset', 'cron_max_age']))
-      ->set('drush_max_age', (int) $form_state->getValue(['drush_fieldset', 'drush_max_age']))
+      ->set('cron.max_age', (int) $form_state->getValue(['cron', 'max_age']))
+      ->set('drush.max_age', (int) $form_state->getValue(['drush', 'max_age']))
       ->save();
     parent::submitForm($form, $form_state);
   }
