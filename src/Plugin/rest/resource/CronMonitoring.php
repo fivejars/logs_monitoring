@@ -34,7 +34,7 @@ use Symfony\Component\DependencyInjection\ContainerInterface;
  *   id = "logs_monitoring_cron",
  *   label = @Translation("Cron monitoring"),
  *   uri_paths = {
- *     "canonical" = "/admin/reports/cron-monitoring"
+ *     "canonical" = "/admin/reports/monitoring/cron"
  *   }
  * )
  */

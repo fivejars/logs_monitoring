@@ -25,7 +25,7 @@ use Symfony\Component\HttpFoundation\JsonResponse;
  *   id = "logs_monitoring",
  *   label = @Translation("Logs monitoring"),
  *   uri_paths = {
- *     "canonical" = "/admin/reports/logs-monitoring"
+ *     "canonical" = "/admin/reports/monitoring/logs"
  *   }
  * )
  */

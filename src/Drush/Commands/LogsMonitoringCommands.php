@@ -48,7 +48,7 @@ class LogsMonitoringCommands extends DrushCommands {
    *
    * Run it from the system crontab (directly or through the bundled
    * scripts/drush-healthcheck.sh wrapper) and point an uptime monitor at
-   * /admin/reports/drush-monitoring to alert when the heartbeat gets old.
+   * /admin/reports/monitoring/drush to alert when the heartbeat gets old.
    */
   #[CLI\Command(name: 'logs-monitoring:heartbeat', aliases: ['lm:hb'])]
   #[CLI\Option(name: 'no-state', description: 'Run the checks but do not write the heartbeat. Turns the command into a read-only probe.')]

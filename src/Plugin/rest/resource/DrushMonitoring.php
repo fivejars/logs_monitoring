@@ -31,7 +31,7 @@ use Symfony\Component\DependencyInjection\ContainerInterface;
  *   id = "logs_monitoring_drush",
  *   label = @Translation("Drush monitoring"),
  *   uri_paths = {
- *     "canonical" = "/admin/reports/drush-monitoring"
+ *     "canonical" = "/admin/reports/monitoring/drush"
  *   }
  * )
  */

@@ -286,5 +286,17 @@ function logs_monitoring_update_10002() {
 
   // The endpoint stays at 503 until the heartbeat is recorded for the first
   // time, which cannot happen until the crontab entry exists.
-  return (string) t('Schedule "drush logs-monitoring:heartbeat" in the system crontab, otherwise /admin/reports/drush-monitoring will keep reporting "never". Then run "drush config:export" and commit the new rest.resource.logs_monitoring_drush config and the updated user role permissions, otherwise the next configuration import will delete the endpoint. See the module README.');
+  return (string) t('Schedule "drush logs-monitoring:heartbeat" in the system crontab, otherwise /admin/reports/monitoring/drush will keep reporting "never". Then run "drush config:export" and commit the new rest.resource.logs_monitoring_drush config and the updated user role permissions, otherwise the next configuration import will delete the endpoint. See the module README.');
+}
+
+/**
+ * Moves the endpoints under /admin/reports/monitoring/.
+ */
+function logs_monitoring_update_10003() {
+  // The paths come from the resource plugin annotations, so the definitions and
+  // the routes both have to be rebuilt for the new ones to resolve.
+  \Drupal::service('plugin.manager.rest')->clearCachedDefinitions();
+  \Drupal::service('router.builder')->setRebuildNeeded();
+
+  return (string) t('The monitoring endpoints are now /admin/reports/monitoring/logs, /admin/reports/monitoring/cron and /admin/reports/monitoring/drush. The previous logs path /admin/reports/logs-monitoring still works and returns the same response, so existing uptime monitors keep functioning - but update them, since only the new paths are guaranteed going forward.');
 }

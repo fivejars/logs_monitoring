@@ -30,7 +30,48 @@ visible to anyone already looking at the status report.
 > `rest.resource.*` files together with `user.role.anonymous` and
 > `user.role.authenticated`.
 
+### The overview page
+
+/admin/reports/monitoring shows the live result of all three checks in one
+table - exactly what an uptime monitor polling the endpoints would see at that
+moment, including the per-log breakdown, any failing Ultimate Cron jobs, and the
+CLI diagnostics from the last Drush heartbeat. It also lists each endpoint as an
+absolute link, ready to paste into a monitor, and reports a route that has gone
+missing rather than rendering a link that would 404.
+
+A *Settings* tab leads to the settings form and back again, so the two are
+reachable from each other even though they live under different roots.
+
+Use it to answer "is the monitor right?" without waiting for a poll. If this page
+and your alerts disagree, the monitor configuration is wrong rather than the
+check.
+
+It requires *administer site configuration*, the same permission as the settings
+form - so by default only user 1 and roles flagged as administrator can reach it,
+and nothing is granted to anonymous. The endpoints themselves stay open to
+anonymous, because a monitor cannot authenticate.
+
+The checks run in-process rather than over HTTP. A request to our own site would
+have to guess a reachable base URL, would pass through whatever authentication
+sits in front of the environment, and would appear in the very access logs this
+module reads.
+
 ### Usage
+
+Every endpoint lives under /admin/reports/monitoring/:
+
+| Check | Path |
+| --- | --- |
+| Overview page | `/admin/reports/monitoring` |
+| Logs | `/admin/reports/monitoring/logs` |
+| Cron | `/admin/reports/monitoring/cron` |
+| Drush | `/admin/reports/monitoring/drush` |
+
+The logs endpoint used to be at `/admin/reports/logs-monitoring`. That path still
+works and returns the identical response, because it is already configured in
+uptime monitors and a monitoring URL that starts answering 404 is the one kind of
+breakage nobody notices — it looks like healthy silence. Only the new paths are
+guaranteed going forward, so move your monitors when convenient.
 
 #### Logs
 The module provide REST endpoint /admin/reports/monitoring/logs where a list
@@ -295,6 +336,94 @@ On a multisite the URL must contain `{site}`, which is replaced with the site
 URI. A single shared URL cannot say which site it is reporting on, so a healthy
 site would keep the switch green while another one is dead; the script exits 2
 rather than let that happen.
+
+## Configuring Uptimerobot
+
+Three monitors, one per endpoint. All three answer 200 when healthy and a
+non-2xx when not, which is exactly what Uptimerobot's default HTTP monitor
+alerts on — so there is nothing unusual to configure.
+
+### 1. Create the monitors
+
+For each of the three endpoints:
+
+- **Monitor Type**: `HTTP(s)`
+- **Friendly Name**: `example.com — cron` (and `— drush`, `— logs`)
+- **URL**: the full endpoint URL, for example
+  `https://example.com/admin/reports/monitoring/cron`
+- **Monitoring Interval**: 5 minutes is fine. It must be shorter than the max
+  ages you configured, or an outage can start and end between two polls.
+
+| Monitor | URL |
+| --- | --- |
+| Logs | `https://example.com/admin/reports/monitoring/logs` |
+| Cron | `https://example.com/admin/reports/monitoring/cron` |
+| Drush | `https://example.com/admin/reports/monitoring/drush` |
+
+If you already have a monitor on the old `/admin/reports/logs-monitoring`, it
+keeps working — repoint it at the new path when convenient.
+
+No `?_format=json` is needed. Each resource declares a single format, which makes
+json the default for its route — a plain GET works. Appending it does no harm if
+you prefer to be explicit.
+
+### 2. Leave these settings alone
+
+- **Keyword monitoring**: not needed, and do not use it. The status code is the
+  signal; matching on body text would break the moment a status string changes.
+- **Authentication**: none. The endpoints are granted to anonymous on install
+  precisely so a monitor can reach them without credentials.
+- **Alert When Down**: default. Any non-2xx counts, so 500, 503 and a 403 from a
+  lost permission all page you.
+
+### 3. Set the thresholds to match the interval
+
+On /admin/config/development/logs-monitoring-settings, each max age should be
+comfortably larger than how often the thing it watches is supposed to run — at
+least three times the interval, so one missed run does not page anyone:
+
+| Setting | Rule of thumb |
+| --- | --- |
+| Cron max age | ≥ 3× your cron interval |
+| Drush heartbeat max age | ≥ 3× the crontab interval of the heartbeat |
+| Per-log max age | ≥ 3× how often that log's writer runs, or a year for an error-only log |
+
+### 4. Confirm each monitor actually reacts
+
+Do not skip this. A monitor that was never proven to go red is not monitoring
+anything. Break each check, watch Uptimerobot report Down, then restore it:
+
+```bash
+# Cron
+drush sset system.cron_last 1          # expect Down within one interval
+drush cron                             # expect Up
+
+# Drush heartbeat
+drush state:delete logs_monitoring.drush_last
+drush logs-monitoring:heartbeat
+
+# Logs
+echo "Uncaught PHP Exception: test" >> /var/log/php_error.log
+```
+
+You can check the code yourself without waiting for a poll:
+
+```bash
+curl -s -o /dev/null -w '%{http_code}\n' https://example.com/admin/reports/monitoring/cron
+```
+
+### Notes
+
+- **Three monitors per site** adds up against the free plan's 50-monitor cap. If
+  that bites, drop the logs monitor last — it is the one whose failures usually
+  also show up in other tooling.
+- **A CDN or reverse proxy in front of Drupal** must not cache these. The
+  responses send `Cache-Control: no-store`, but verify it end to end: a cached
+  200 would keep reassuring you after the site broke.
+- **`automated_cron`** instead of a real crontab means cron only runs when
+  someone visits the site. On a low-traffic site the cron monitor will go red
+  during quiet periods with nothing actually broken — either raise the max age
+  or move to a real crontab entry.
 
 ##### Inspecting and testing
 
