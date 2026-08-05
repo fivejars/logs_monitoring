@@ -3,6 +3,10 @@
 Provides endpoints that indicate about errors in the log files, about cron that
 stopped running and about Drush that stopped working from the CLI.
 
+Requires Drupal 10.3 or newer and PHP 8.1 or newer. The Drush heartbeat
+additionally needs Drush 12.5 or newer, which is what discovers commands from
+`src/Drush/Commands`.
+
 ## Configuration
 In the form /admin/config/development/logs-monitoring-settings should be set:
 1) paths to logs
