@@ -110,6 +110,14 @@ class LogsMonitoringSettingsForm extends ConfigFormBase {
           '#default_value' => $config[$i]['lines_count'] ?? 200,
           '#min' => 1,
         ],
+        'max_age' => [
+          '#type' => 'number',
+          '#title' => $this->t('Max age (seconds)'),
+          '#description' => $this->t('Report an error when nothing has been written to this log for this many seconds. This is what detects a process that stopped running instead of failing loudly, since a dead process writes no error text at all. For a log that is only written when something goes wrong, and where silence is therefore healthy, set a deliberately long value such as 31536000 (a year). 3600 = 1 hour, 86400 = 1 day.'),
+          '#default_value' => $config[$i]['max_age'] ?? LogsMonitoringInterface::DEFAULT_MAX_AGE,
+          '#min' => 1,
+          '#required' => TRUE,
+        ],
         'actions' => [
           '#type' => 'submit',
           '#value' => $this->t('Remove'),
@@ -152,10 +160,14 @@ class LogsMonitoringSettingsForm extends ConfigFormBase {
       ],
     ];
 
-    $form['actions']['add_config'] = [
+    // Inside the group it adds to, rather than beside "Save configuration"
+    // where it reads as a second way to submit the whole form. It also has to
+    // live inside the AJAX wrapper so it survives being re-rendered.
+    $form['logs']['add_config'] = [
       '#type' => 'submit',
       '#value' => $this->t('Add one more'),
       '#submit' => ['::addOne'],
+      '#weight' => 100,
       '#ajax' => [
         'callback' => '::addmoreCallback',
         'wrapper' => self::WRAPPER_ID,
@@ -203,12 +215,29 @@ class LogsMonitoringSettingsForm extends ConfigFormBase {
   }
 
   /**
+   * Returns the submitted log configs, without the group's own buttons.
+   *
+   * The "Add one more" button lives inside the logs group so it sits with what
+   * it adds to, which means its value arrives alongside the log configs. Only
+   * the numeric rows are configs; everything else in there is a control.
+   *
+   * @param \Drupal\Core\Form\FormStateInterface $form_state
+   *   The form state.
+   *
+   * @return array
+   *   The submitted log configs, keyed as they were built.
+   */
+  protected function submittedLogConfigs(FormStateInterface $form_state): array {
+    return array_filter($form_state->getValue('logs') ?? [], 'is_array');
+  }
+
+  /**
    * All config values should be filled.
    */
   public function validateForm(array &$form, FormStateInterface $form_state) {
     $trigger = $form_state->getTriggeringElement();
     if (isset($trigger['#button_type']) && $trigger['#button_type'] === 'primary') {
-      foreach ($form_state->getValue('logs') ?? [] as $key => $config) {
+      foreach ($this->submittedLogConfigs($form_state) as $key => $config) {
         foreach ($config as $config_key => $config_value) {
           if (in_array($config_key, self::OPTIONAL_LOG_KEYS, TRUE)) {
             continue;
@@ -227,11 +256,13 @@ class LogsMonitoringSettingsForm extends ConfigFormBase {
   public function submitForm(array &$form, FormStateInterface $form_state) {
     $config = $this->config(LogsMonitoringInterface::CONFIG_NAME);
 
-    $log_configs = $form_state->getValue('logs') ?? [];
+    $log_configs = $this->submittedLogConfigs($form_state);
     foreach ($log_configs as &$log_config) {
       unset($log_config['actions']);
       // Number elements submit strings; the config schema declares integers.
       $log_config['lines_count'] = (int) ($log_config['lines_count'] ?? 0);
+      $log_config['max_age'] = (int) ($log_config['max_age'] ?? 0)
+        ?: LogsMonitoringInterface::DEFAULT_MAX_AGE;
     }
 
     // Only the keys this form owns. A submodule can add fields to the same

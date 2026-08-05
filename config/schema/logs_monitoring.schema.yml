@@ -21,6 +21,9 @@ logs_monitoring.settings:
           lines_count:
             type: integer
             label: 'Count of lines to read'
+          max_age:
+            type: integer
+            label: 'Max age in seconds'
     cron:
       type: mapping
       label: 'Cron monitoring'

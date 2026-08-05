@@ -32,6 +32,35 @@ visible to anyone already looking at the status report.
 
 ### Usage
 
+#### Logs
+The module provide REST endpoint /admin/reports/monitoring/logs where a list
+of logs with their statuses will be provided. It can be used by Uptimerobot to detect errors.
+Returns HTTP status codes:
+- 200 - every configured log is healthy
+- 503 - at least one log is unhealthy
+
+A log is unhealthy when any of these is true:
+
+| `status` | Meaning |
+| --- | --- |
+| `NOK` | One of the configured error words was found. |
+| `Not found.` | The configured path does not exist. |
+| `Unreadable.` | The path exists but cannot be read — wrong owner, wrong mode. |
+| `Stale.` | Nothing has been written for longer than the log's max age. |
+
+The last three matter as much as the first. A rotated, renamed or
+permission-denied log cannot be searched at all, and a log nobody is writing to
+produces no error text to find — both would otherwise report healthy.
+
+`Stale.` is the general form of the cron check below: give each log a max age and
+the endpoint alerts when whatever writes to it stops. Every log has one — it
+defaults to an hour if left empty.
+
+For a log that is only written when something goes wrong, silence *is* the
+healthy state, so a normal max age would report it stale forever. Give those a
+deliberately long value such as `31536000` (a year) to take them out of the
+staleness check while keeping the error-word search.
+
 #### Cron
 The REST endpoint /admin/reports/monitoring/cron reports how long ago cron last
 completed. Point a second Uptimerobot monitor at it.
