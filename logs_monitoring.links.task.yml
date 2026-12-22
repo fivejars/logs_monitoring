@@ -1,0 +1,13 @@
+logs_monitoring.overview:
+  title: 'Monitoring'
+  route_name: logs_monitoring.overview
+  base_route: logs_monitoring.overview
+
+# The settings form keeps its place under Configuration - settings do not belong
+# under Reports - but shares the overview's base route so the same two tabs
+# render on both pages, and each is reachable from the other.
+logs_monitoring.settings:
+  title: 'Settings'
+  route_name: logs_monitoring.settings
+  base_route: logs_monitoring.overview
+  weight: 10

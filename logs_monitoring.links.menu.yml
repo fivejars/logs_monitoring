@@ -1,5 +1,11 @@
 logs_monitoring.settings:
-  title: 'Logs monitoring'
+  title: 'Monitoring settings'
   route_name: logs_monitoring.settings
   description: 'Settings form for logs monitoring'
   parent: system.admin_config_development
+
+logs_monitoring.overview:
+  title: 'Monitoring'
+  route_name: logs_monitoring.overview
+  description: 'What the uptime monitors currently see for the logs, cron and Drush checks'
+  parent: system.admin_reports

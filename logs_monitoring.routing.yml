@@ -1,7 +1,31 @@
+logs_monitoring.overview:
+  path: '/admin/reports/monitoring'
+  defaults:
+    _title: 'Monitoring'
+    _controller: '\Drupal\logs_monitoring\Controller\MonitoringController::overview'
+  requirements:
+    _permission: 'administer site configuration'
+  options:
+    no_cache: TRUE
+
 logs_monitoring.settings:
   path: '/admin/config/development/logs-monitoring-settings'
   defaults:
-    _title: 'Logs monitoring'
+    _title: 'Monitoring settings'
     _form: '\Drupal\logs_monitoring\Form\LogsMonitoringSettingsForm'
   requirements:
     _permission: 'administer site configuration'
+
+# Superseded path, kept because it is already configured in uptime monitors.
+# The canonical path is /admin/reports/monitoring/logs, served by the REST
+# resource. Guarded by the same permission, which the REST resource config
+# entity provides, so access cannot drift between the two paths.
+logs_monitoring.logs_legacy:
+  path: '/admin/reports/logs-monitoring'
+  defaults:
+    _title: 'Logs monitoring'
+    _controller: '\Drupal\logs_monitoring\Controller\MonitoringController::logs'
+  requirements:
+    _permission: 'restful get logs_monitoring'
+  options:
+    no_cache: TRUE

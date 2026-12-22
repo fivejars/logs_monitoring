@@ -1,0 +1,34 @@
+# Example configuration for drush-healthcheck.sh.
+#
+# Copy to one of the locations the script looks at (see --help) and edit:
+#
+#   cp drush-healthcheck.conf.example /etc/drush-healthcheck.conf
+#
+# This file is sourced by bash, so it is shell syntax, not ini.
+#
+# DRUPAL_ROOT, DRUSH_BIN and DRUSH_HC_SITES are required - the script exits 2
+# without them rather than guessing. Guessing is how a monitor ends up happily
+# reporting on a different site than the one you meant.
+
+# Composer root of the project (the directory containing vendor/).
+DRUPAL_ROOT="/var/www/example.com"
+
+# Drush binary. Usually $DRUPAL_ROOT/vendor/bin/drush.
+DRUSH_BIN="/var/www/example.com/vendor/bin/drush"
+
+# Sites to check, comma or space separated. Use "-" for a single-site install
+# (no --uri is passed). For a multisite, list the URIs Drush expects:
+#   DRUSH_HC_SITES="example.com, fr.example.com, de.example.com"
+DRUSH_HC_SITES="-"
+
+# Per-command timeout in seconds, so a hung database cannot wedge cron.
+DRUSH_HC_TIMEOUT=120
+
+# Optional external dead man's switch (Healthchecks.io, Cronitor, an
+# UptimeRobot heartbeat monitor). Curled only after every site passes.
+#
+# "{site}" is replaced with the site URI. It is REQUIRED when checking more than
+# one site: a single shared URL cannot say which site it is reporting on, so a
+# healthy site would keep the switch green while another one is dead. The script
+# exits 2 rather than let that happen.
+# DRUSH_HC_PING_URL="https://hc-ping.com/your-uuid-here"

@@ -3,5 +3,11 @@
     "description": "Logs monitoring",
     "type": "drupal-module",
     "license": "GPL-2.0+",
-    "minimum-stability": "dev"
+    "minimum-stability": "dev",
+    "require": {
+        "php": ">=8.1"
+    },
+    "require-dev": {
+        "drush/drush": "^12.5 || ^13"
+    }
 }

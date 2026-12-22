@@ -5,6 +5,8 @@
  * Contains install and update routines.
  */
 
+use Drupal\Component\Serialization\Yaml;
+use Drupal\logs_monitoring\LogsMonitoringInterface;
 use Drupal\user\Entity\Role;
 use Drupal\user\RoleInterface;
 
@@ -14,18 +16,287 @@ use Drupal\user\RoleInterface;
 function logs_monitoring_install($is_syncing) {
   // Add permissions to anonymous and authenticated roles.
   if (!$is_syncing) {
-    $permissions = [
+    _logs_monitoring_grant_permissions([
       'restful get logs_monitoring',
-    ];
-    $roles = Role::loadMultiple([
-      RoleInterface::ANONYMOUS_ID,
-      RoleInterface::AUTHENTICATED_ID
+      'restful get logs_monitoring_cron',
+      'restful get logs_monitoring_drush',
     ]);
-    foreach ($roles as $role) {
-      foreach ($permissions as $permission) {
-        $role->grantPermission($permission);
-      }
-      $role->save();
+  }
+}
+
+/**
+ * Implements hook_requirements().
+ *
+ * The endpoints only answer when something asks them. These rows make the same
+ * state visible to whoever is already looking at the status report, and they
+ * are the only place a never-recorded Drush heartbeat can be explained rather
+ * than just reported - the endpoint cannot tell "not scheduled yet" apart from
+ * "scheduled but broken", and this can.
+ *
+ * Drupal 11.3 emits a deprecation for a procedural implementation without a
+ * #[LegacyRequirementsHook] attribute. Do not add it here: that attribute
+ * *suppresses* the legacy hook on 11.3+, and is only correct for a module that
+ * also ships an OOP #[Hook('runtime_requirements')] replacement. Adding it
+ * without one silently removes every row below from the status report. Accept
+ * the deprecation until the floor becomes ^11.3 and this can move to a
+ * #[Hook('runtime_requirements')] class.
+ */
+function logs_monitoring_requirements($phase) {
+  if ($phase !== 'runtime') {
+    return [];
+  }
+
+  $requirements = [];
+  $settings = \Drupal::config(LogsMonitoringInterface::CONFIG_NAME);
+  $now = \Drupal::time()->getRequestTime();
+
+  // Cron.
+  $cron_threshold = (int) $settings->get('cron.max_age')
+    ?: LogsMonitoringInterface::DEFAULT_MAX_AGE;
+  $cron_last = (int) \Drupal::state()->get(LogsMonitoringInterface::STATE_CRON_LAST, 0);
+  $requirements['logs_monitoring_cron'] = [
+    'title' => t('Logs monitoring: cron'),
+  ] + _logs_monitoring_staleness_requirement(
+    $cron_last,
+    $cron_threshold,
+    $now,
+    t('Cron has never completed on this site.')
+  );
+
+  // Drush heartbeat.
+  $drush_threshold = (int) $settings->get('drush.max_age')
+    ?: LogsMonitoringInterface::DEFAULT_MAX_AGE;
+  $heartbeat = \Drupal::service('logs_monitoring.heartbeat')->read();
+  $never_description = t('No heartbeat has been recorded yet. Schedule "drush logs-monitoring:heartbeat" in the system crontab - see the module README.');
+
+  // A missing AutowireTrait means Drush either is not installed in this
+  // codebase or predates the command discovery this module relies on, in which
+  // case the crontab entry exits 0 without ever recording anything. Only
+  // mention it when the heartbeat is actually missing: a site running Drush
+  // from outside the codebase has no such class here and is working fine.
+  if (!$heartbeat && !class_exists('Drush\Commands\AutowireTrait')) {
+    $never_description = t('No heartbeat has been recorded yet, and Drush 12.5 or newer was not found in this codebase. The logs-monitoring:heartbeat command cannot be discovered by an older Drush, so a crontab entry calling it would exit successfully without recording anything.');
+  }
+
+  $requirements['logs_monitoring_drush'] = [
+    'title' => t('Logs monitoring: Drush heartbeat'),
+  ] + _logs_monitoring_staleness_requirement(
+    $heartbeat['ts'] ?? 0,
+    $drush_threshold,
+    $now,
+    $never_description
+  );
+
+  // Log files.
+  $formatter = \Drupal::service('date.formatter');
+  $problems = [];
+  foreach ($settings->get('log_configs') ?? [] as $log_config) {
+    $path = trim($log_config['path_to_logs'] ?? '');
+    if ($path === '') {
+      continue;
+    }
+
+    if (!file_exists($path)) {
+      $problems[] = t('@path: not found.', ['@path' => $path]);
+      continue;
+    }
+    if (!is_readable($path)) {
+      $problems[] = t('@path: not readable by the web server user.', ['@path' => $path]);
+      continue;
+    }
+
+    $max_age = (int) ($log_config['max_age'] ?? 0)
+      ?: LogsMonitoringInterface::DEFAULT_MAX_AGE;
+    $modified = filemtime($path);
+    if ($modified !== FALSE && ($now - $modified) > $max_age) {
+      $problems[] = t('@path: nothing written for @age (max @max).', [
+        '@path' => $path,
+        '@age' => $formatter->formatInterval($now - $modified),
+        '@max' => $formatter->formatInterval($max_age),
+      ]);
     }
   }
+
+  if ($problems) {
+    $requirements['logs_monitoring_logs'] = [
+      'title' => t('Logs monitoring: log files'),
+      'value' => t('@count of the configured logs need attention', ['@count' => count($problems)]),
+      'description' => [
+        '#theme' => 'item_list',
+        '#items' => $problems,
+      ],
+      'severity' => _logs_monitoring_severity('error'),
+    ];
+  }
+  else {
+    $requirements['logs_monitoring_logs'] = [
+      'title' => t('Logs monitoring: log files'),
+      'value' => t('All configured logs are readable and current'),
+      'severity' => _logs_monitoring_severity('ok'),
+    ];
+  }
+
+  return $requirements;
+}
+
+/**
+ * Returns a requirement severity in the form this Drupal version expects.
+ *
+ * Drupal 11.3 replaced the REQUIREMENT_* constants with a RequirementSeverity
+ * enum and 11.4 removed the constants outright, so referencing them fatals with
+ * "Undefined constant" and takes the whole status report down. Integers are
+ * still accepted there but raise a deprecation, and the enum does not exist on
+ * Drupal 10.3, which this module still supports - hence resolving at runtime.
+ *
+ * @param string $level
+ *   One of "ok", "warning" or "error".
+ *
+ * @return \Drupal\Core\Extension\Requirement\RequirementSeverity|int
+ *   The enum case where available, otherwise the legacy integer.
+ */
+function _logs_monitoring_severity(string $level) {
+  // The enum is int-backed with exactly these values, which are also what the
+  // REQUIREMENT_* constants were.
+  $legacy = [
+    'ok' => 0,
+    'warning' => 1,
+    'error' => 2,
+  ][$level];
+
+  $enum = 'Drupal\Core\Extension\Requirement\RequirementSeverity';
+
+  return enum_exists($enum) ? $enum::from($legacy) : $legacy;
+}
+
+/**
+ * Builds the value/description/severity of a staleness requirement row.
+ *
+ * @param int $last
+ *   When the check last completed, or 0 if it never has.
+ * @param int $threshold
+ *   The staleness threshold, in seconds.
+ * @param int $now
+ *   The current request time.
+ * @param \Drupal\Core\StringTranslation\TranslatableMarkup|string $never_description
+ *   Description to use when the check has never completed.
+ *
+ * @return array
+ *   Partial requirement definition.
+ */
+function _logs_monitoring_staleness_requirement(int $last, int $threshold, int $now, $never_description): array {
+  /** @var \Drupal\Core\Datetime\DateFormatterInterface $formatter */
+  $formatter = \Drupal::service('date.formatter');
+
+  if ($last <= 0) {
+    return [
+      'value' => t('Never'),
+      'description' => $never_description,
+      'severity' => _logs_monitoring_severity('warning'),
+    ];
+  }
+
+  $age = $now - $last;
+  $value = t('@ago ago', ['@ago' => $formatter->formatInterval($age)]);
+
+  if ($age >= $threshold) {
+    return [
+      'value' => $value,
+      'description' => t('Older than the configured maximum of @max. The monitoring endpoint is answering 503.', [
+        '@max' => $formatter->formatInterval($threshold),
+      ]),
+      'severity' => _logs_monitoring_severity('error'),
+    ];
+  }
+
+  return [
+    'value' => $value,
+    'severity' => _logs_monitoring_severity('ok'),
+  ];
+}
+
+/**
+ * Grants permissions to the anonymous and authenticated roles.
+ *
+ * @param array $permissions
+ *   The permission names to grant.
+ */
+function _logs_monitoring_grant_permissions(array $permissions) {
+  $roles = Role::loadMultiple([
+    RoleInterface::ANONYMOUS_ID,
+    RoleInterface::AUTHENTICATED_ID,
+  ]);
+  foreach ($roles as $role) {
+    foreach ($permissions as $permission) {
+      $role->grantPermission($permission);
+    }
+    $role->save();
+  }
+}
+
+/**
+ * Creates a REST resource config entity from the module's install config.
+ *
+ * @param string $id
+ *   The rest_resource_config entity ID, which is also the plugin ID.
+ */
+function _logs_monitoring_install_rest_resource(string $id) {
+  // The "restful get <id>" permission is derived from the REST resource config
+  // entity, so both the plugin definition and the entity have to exist before
+  // the permission is granted - Role::calculateDependencies() silently strips
+  // permissions it cannot resolve.
+  \Drupal::service('plugin.manager.rest')->clearCachedDefinitions();
+
+  $storage = \Drupal::entityTypeManager()->getStorage('rest_resource_config');
+  if (!$storage->load($id)) {
+    $module_path = \Drupal::service('extension.list.module')->getPath('logs_monitoring');
+    $file = DRUPAL_ROOT . '/' . $module_path . '/config/install/rest.resource.' . $id . '.yml';
+    $storage->create(Yaml::decode(file_get_contents($file)))->save();
+  }
+
+  _logs_monitoring_grant_permissions(['restful get ' . $id]);
+
+  // Make sure the route of the new endpoint becomes available.
+  \Drupal::service('router.builder')->setRebuildNeeded();
+}
+
+/**
+ * Adds the cron monitoring endpoint and its staleness threshold.
+ */
+function logs_monitoring_update_10001() {
+  _logs_monitoring_install_rest_resource('logs_monitoring_cron');
+
+  $config = \Drupal::configFactory()->getEditable(LogsMonitoringInterface::CONFIG_NAME);
+  if (!$config->get('cron.max_age')) {
+    $config->set('cron.max_age', LogsMonitoringInterface::DEFAULT_MAX_AGE)->save();
+  }
+
+  return (string) t('Run "drush config:export" and commit the new rest.resource.logs_monitoring_cron config and the updated user role permissions, otherwise the next configuration import will delete the endpoint.');
+}
+
+/**
+ * Adds the Drush monitoring endpoint and its staleness threshold.
+ */
+function logs_monitoring_update_10002() {
+  _logs_monitoring_install_rest_resource('logs_monitoring_drush');
+
+  $config = \Drupal::configFactory()->getEditable(LogsMonitoringInterface::CONFIG_NAME);
+  if (!$config->get('drush.max_age')) {
+    $config->set('drush.max_age', LogsMonitoringInterface::DEFAULT_MAX_AGE)->save();
+  }
+
+  // The endpoint stays at 503 until the heartbeat is recorded for the first
+  // time, which cannot happen until the crontab entry exists.
+  return (string) t('Schedule "drush logs-monitoring:heartbeat" in the system crontab, otherwise /admin/reports/monitoring/drush will keep reporting "never". Then run "drush config:export" and commit the new rest.resource.logs_monitoring_drush config and the updated user role permissions, otherwise the next configuration import will delete the endpoint. See the module README.');
+}
+
+/**
+ * Moves the endpoints under /admin/reports/monitoring/.
+ */
+function logs_monitoring_update_10003() {
+  // The paths come from the resource plugin annotations, so the definitions and
+  // the routes both have to be rebuilt for the new ones to resolve.
+  \Drupal::service('plugin.manager.rest')->clearCachedDefinitions();
+  \Drupal::service('router.builder')->setRebuildNeeded();
+
+  return (string) t('The monitoring endpoints are now /admin/reports/monitoring/logs, /admin/reports/monitoring/cron and /admin/reports/monitoring/drush. The previous logs path /admin/reports/logs-monitoring still works and returns the same response, so existing uptime monitors keep functioning - but update them, since only the new paths are guaranteed going forward.');
 }

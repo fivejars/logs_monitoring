@@ -1,0 +1,8 @@
+name: 'Logs monitoring: Ultimate Cron'
+type: module
+description: 'Reports Ultimate Cron jobs that failed, crashed or fell behind schedule through the cron monitoring check.'
+core_version_requirement: ^10.3 || ^11
+package: Development
+dependencies:
+  - logs_monitoring:logs_monitoring
+  - ultimate_cron:ultimate_cron

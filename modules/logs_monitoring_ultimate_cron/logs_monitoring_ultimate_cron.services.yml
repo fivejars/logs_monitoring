@@ -1,0 +1,8 @@
+services:
+  Drupal\logs_monitoring_ultimate_cron\CronJobsInspector:
+    arguments:
+      - '@entity_type.manager'
+      - '@config.factory'
+  logs_monitoring_ultimate_cron.inspector:
+    alias: Drupal\logs_monitoring_ultimate_cron\CronJobsInspector
+    public: true

@@ -1,0 +1,82 @@
+<?php
+
+/**
+ * @file
+ * Feeds Ultimate Cron job failures into the cron monitoring check.
+ */
+
+use Drupal\Core\Form\FormStateInterface;
+use Drupal\logs_monitoring\LogsMonitoringInterface;
+
+/**
+ * Implements hook_logs_monitoring_problems().
+ */
+function logs_monitoring_ultimate_cron_logs_monitoring_problems(string $check): array {
+  if ($check !== 'cron') {
+    return [];
+  }
+
+  return \Drupal::service('logs_monitoring_ultimate_cron.inspector')->findProblems();
+}
+
+/**
+ * Implements hook_logs_monitoring_response_alter().
+ */
+function logs_monitoring_ultimate_cron_logs_monitoring_response_alter(array &$data, string $check): void {
+  if ($check !== 'cron') {
+    return;
+  }
+
+  // Naming the jobs is the difference between an alert that says "cron is
+  // unhealthy" and one that says which job to go and look at.
+  $data['jobs_checked'] = TRUE;
+  $data['failing_jobs'] = \Drupal::service('logs_monitoring_ultimate_cron.inspector')->findProblems();
+}
+
+/**
+ * Implements hook_form_FORM_ID_alter() for logs_monitoring_settings.
+ */
+function logs_monitoring_ultimate_cron_form_logs_monitoring_settings_alter(array &$form, FormStateInterface $form_state): void {
+  $excluded = \Drupal::config(LogsMonitoringInterface::CONFIG_NAME)->get('cron.excluded_jobs') ?? [];
+
+  $form['cron']['#description'] = t('Ultimate Cron runs each job independently and catches per-job failures, so one broken job leaves the cron timestamp looking healthy. This endpoint therefore also inspects every enabled job and reports <code>degraded</code> when one has failed, crashed part way through, or fallen more than the max age behind its own schedule.');
+  $form['cron']['excluded_jobs'] = [
+    '#type' => 'textarea',
+    '#title' => t('Jobs to exclude'),
+    '#description' => t('One Ultimate Cron job ID per line. Use for jobs whose failures should not page anyone. Disabled jobs are already ignored.'),
+    '#default_value' => implode(PHP_EOL, $excluded),
+    '#rows' => 4,
+  ];
+
+  $form['actions']['submit']['#submit'][] = 'logs_monitoring_ultimate_cron_settings_submit';
+}
+
+/**
+ * Saves the excluded job list.
+ *
+ * The parent form writes only the keys it owns, so this can add its own without
+ * the two fighting over the "cron" group.
+ *
+ * @param array $form
+ *   The form.
+ * @param \Drupal\Core\Form\FormStateInterface $form_state
+ *   The form state.
+ */
+function logs_monitoring_ultimate_cron_settings_submit(array &$form, FormStateInterface $form_state): void {
+  $raw = (string) $form_state->getValue(['cron', 'excluded_jobs']);
+  $jobs = [];
+
+  if (trim($raw) !== '') {
+    foreach (preg_split('/\R/', $raw) as $line) {
+      $line = trim($line);
+      if ($line !== '') {
+        $jobs[] = $line;
+      }
+    }
+  }
+
+  \Drupal::configFactory()
+    ->getEditable(LogsMonitoringInterface::CONFIG_NAME)
+    ->set('cron.excluded_jobs', $jobs)
+    ->save();
+}
